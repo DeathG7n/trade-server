@@ -182,7 +182,7 @@ const alertSymbols = [
   // "R_25",
   // "1HZ50V",
   // "R_50",
-  // "1HZ75V",
+  "1HZ75V",
   // "R_75",
   // "1HZ100V",
   // "R_100",
@@ -190,7 +190,6 @@ const alertSymbols = [
   // "JD25",
   // "JD50",
   // "JD75",
-  "JD100",
 ];
 
 const marketData = {};
@@ -1120,11 +1119,23 @@ async function connectWebSocket() {
             (candleRangeTheoryEntry("down", s1.high, s1.low, s1.close, s1.open) ||
               engulfingCandleEntry("down", s1.open, s1.close));
 
+          const alertlong1m =
+            md.trendUp &&
+            pullback1h &&
+            md.confirm5m &&
+            withinHtfCandleRange(s1h.high, s1h.low, s1.close)
+
+          const alertshort1m =
+            md.trendDown &&
+            pullback1h &&
+            md.confirm5m &&
+            withinHtfCandleRange(s1h.high, s1h.low, s1.close)
+
           if (md.canAlert && alertSymbols.includes(symbol)) {
-            if (long1m) {
+            if (alertlong1m) {
               sendMessage(`Bullish 1h→5m→1m on ${symbol}`);
               md.canAlert = false;
-            } else if (short1m) {
+            } else if (alertshort1m) {
               sendMessage(`Bearish 1h→5m→1m on ${symbol}`);
               md.canAlert = false;
             }
