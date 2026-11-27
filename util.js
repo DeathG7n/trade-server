@@ -293,6 +293,8 @@ export function trendContinuation(trend, open, close, high, low) {
       return true;
     }
     if (
+      bearish(open, close, thirdIndex) &&
+      bullish(open, close, prevIndex) &&
       low[prevIndex] <= low[thirdIndex] &&
       close[prevIndex] >= low[thirdIndex]
     ) {
@@ -308,6 +310,8 @@ export function trendContinuation(trend, open, close, high, low) {
       return true;
     }
     if (
+      bullish(open, close, thirdIndex) &&
+      bearish(open, close, prevIndex) &&
       high[prevIndex] >= high[thirdIndex] &&
       close[prevIndex] <= high[thirdIndex]
     ) {
@@ -351,11 +355,11 @@ export function ema21CrossContinuation(trend, open, close) {
   return false;
 }
 
-export function candleRangeTheoryEntry(trend, high, low, close) {
+export function candleRangeTheoryEntry(trend, high, low, close, open) {
   const len = close.length;
   const prevIndex = len - 2;
   const thirdIndex = len - 3;
-  if (trend === "up") {
+  if (trend === "up" && bearish(open, close, thirdIndex) && bullish(open, close, prevIndex)) {
     if (
       low[prevIndex] <= low[thirdIndex] &&
       close[prevIndex] >= low[thirdIndex]
@@ -363,7 +367,7 @@ export function candleRangeTheoryEntry(trend, high, low, close) {
       return true;
     }
   }
-  if (trend === "down") {
+  if (trend === "down" && bullish(open, close, thirdIndex) && bearish(open, close, prevIndex)) {
     if (
       high[prevIndex] >= high[thirdIndex] &&
       close[prevIndex] <= high[thirdIndex]

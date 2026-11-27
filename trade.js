@@ -11,8 +11,7 @@ import {
   candleRangeTheoryEntry,
   engulfingCandleEntry,
   withinHtfCandleRange,
-  bearish,
-  bullish,
+  trendContinuation,
 } from "./util.js";
 
 dotenv.config();
@@ -49,16 +48,16 @@ let authorized = false;
 let portfolioSynced = false;
 let lastBalance = null;
 
-// Progressive TF strategy: 4h bias → 15m confirm → 1m entry
+// Progressive TF strategy: 1h bias → 5m confirm → 1m entry
 // Subscribe only as each stage confirms (reduces rate limit load)
 // portion = stake divisor for SL; rr = TP multiple of SL
-const TF_4H = 14400;
-const TF_15M = 900;
+const TF_1H = 3600;
+const TF_5M = 300;
 const TF_1M = 60;
-const PAIR_ID = "4h_15m_1m";
+const PAIR_ID = "1h_5m_1m";
 const PORTION = 4;
 const RR = 3;
-const ALL_TFS = [TF_4H, TF_15M, TF_1M];
+const ALL_TFS = [TF_1H, TF_5M, TF_1M];
 const HISTORY_RESYNC_MS = 15 * 60 * 1000;
 const subscribedContracts = new Set();
 const contractStates = new Map();
@@ -80,24 +79,27 @@ function emptySeries() {
   };
 }
 
-/** 4h trend: 2 bearish then 1 bullish = up; 2 bullish then 1 bearish = down */
-function fourHourTrend(open, close) {
+/**
+ * 1h trend: EMA21 vs EMA50 on last closed bar + trendContinuation in that direction.
+ * Returns "up" | "down" | "none".
+ */
+function oneHourTrend(open, high, low, close) {
   const len = close.length;
   const prev = len - 2;
-  const third = len - 3;
-  const fourth = len - 4;
-  if (prev < 3) return "none";
+  if (prev < 50) return "none";
+  const ema21 = calculateEMA(close, 21);
+  const ema50 = calculateEMA(close, 50);
+  const up = ema21[prev] > ema50[prev];
+  const down = ema21[prev] < ema50[prev];
   if (
-    bearish(open, close, fourth) &&
-    bearish(open, close, third) &&
-    bullish(open, close, prev)
+    up &&
+    trendContinuation("up", open, close, high, low)
   ) {
     return "up";
   }
   if (
-    bullish(open, close, fourth) &&
-    bullish(open, close, third) &&
-    bearish(open, close, prev)
+    down &&
+    trendContinuation("down", open, close, high, low)
   ) {
     return "down";
   }
@@ -117,29 +119,29 @@ function subscribeCandles(symbol, granularity) {
 }
 
 const symbols = [
-  "stpRNG",
-  "stpRNG2",
-  "stpRNG3",
-  "stpRNG4",
-  "stpRNG5",
-  "1HZ10V",
-  "R_10",
-  "1HZ15V",
+  // "stpRNG",
+  // "stpRNG2",
+  // "stpRNG3",
+  // "stpRNG4",
+  // "stpRNG5",
+  // "1HZ10V",
+  // "R_10",
+  // "1HZ15V",
   "1HZ25V",
   "R_25",
-  "1HZ30V",
-  "1HZ50V",
-  "R_50",
+  // "1HZ30V",
+  // "1HZ50V",
+  // "R_50",
   "1HZ75V",
   "R_75",
-  "1HZ90V",
-  "1HZ100V",
-  "R_100",
-  "JD10",
-  "JD25",
-  "JD50",
-  "JD75",
-  "JD100",
+  // "1HZ90V",
+  // "1HZ100V",
+  // "R_100",
+  // "JD10",
+  // "JD25",
+  // "JD50",
+  // "JD75",
+  // "JD100",
 ];
 
 const tradeSymbols = [
@@ -202,9 +204,9 @@ symbols.forEach((symbol) => {
     series,
     multiplier_range: [],
     // Progressive subscription flags
-    sub15m: false,
+    sub5m: false,
     sub1m: false,
-    confirm15m: false,
+    confirm5m: false,
     trendUp: false,
     trendDown: false,
     tradeState: "IDLE",
@@ -239,23 +241,23 @@ function send(message) {
   }
 }
 
-// function calculateEMA(prices, period) {
-//   const k = 2 / (period + 1);
+function calculateEMA(prices, period) {
+  const k = 2 / (period + 1);
 
-//   const emaArray = [];
+  const emaArray = [];
 
-//   if (!prices.length) {
-//     return emaArray;
-//   }
+  if (!prices.length) {
+    return emaArray;
+  }
 
-//   emaArray[0] = prices[0];
+  emaArray[0] = prices[0];
 
-//   for (let i = 1; i < prices.length; i++) {
-//     emaArray[i] = prices[i] * k + emaArray[i - 1] * (1 - k);
-//   }
+  for (let i = 1; i < prices.length; i++) {
+    emaArray[i] = prices[i] * k + emaArray[i - 1] * (1 - k);
+  }
 
-//   return emaArray;
-// }
+  return emaArray;
+}
 
 const sendMessage = async (message) => {
   try {
@@ -711,7 +713,7 @@ async function connectWebSocket() {
         contracts_for: symbol,
       });
       // Stage 1 only: 4h candles for every symbol
-      subscribeCandles(symbol, TF_4H);
+      subscribeCandles(symbol, TF_1H);
     });
   });
 
@@ -1016,115 +1018,114 @@ async function connectWebSocket() {
         }
 
 
-        // ---- Progressive strategy evaluation ----
-        const s4 = md.series[TF_4H];
-        const s15 = md.series[TF_15M];
+
+        // ---- Progressive strategy evaluation: 1h → 5m → 1m ----
+        const s1h = md.series[TF_1H];
+        const s5 = md.series[TF_5M];
         const s1 = md.series[TF_1M];
 
-        // Stage 1: 4h trend (2 bearish → 1 bullish = up; 2 bullish → 1 bearish = down)
-        if (granularity === TF_4H && s4.close.length >= 5 && !s4.historyPending) {
-          const trend = fourHourTrend(s4.open, s4.close);
+        // Stage 1: 1h EMA21/50 trend + trendContinuation
+        if (
+          granularity === TF_1H &&
+          s1h.close.length >= 55 &&
+          !s1h.historyPending
+        ) {
+          const trend = oneHourTrend(s1h.open, s1h.high, s1h.low, s1h.close);
           md.trendUp = trend === "up";
           md.trendDown = trend === "down";
 
-          const prev4 = s4.close.length - 2;
-          // Previous closed 4h must be bullish for up / bearish for down
-          const prevColorOk =
-            (md.trendUp && bullish(s4.open, s4.close, prev4)) ||
-            (md.trendDown && bearish(s4.open, s4.close, prev4));
-          const pullback4 =
-            (md.trendUp && htfFormingPullback("up", s4.high, s4.low, 0.5)) ||
-            (md.trendDown && htfFormingPullback("down", s4.high, s4.low, 0.5));
+          const pullback1h =
+            (md.trendUp && htfFormingPullback("up", s1h.high, s1h.low, 0.5)) ||
+            (md.trendDown && htfFormingPullback("down", s1h.high, s1h.low, 0.5));
 
-          if ((md.trendUp || md.trendDown) && prevColorOk && pullback4) {
-            if (!md.sub15m) {
-              md.sub15m = true;
-              subscribeCandles(symbol, TF_15M);
-              sendMessage(
-                `📐 ${symbol} 4h trend ${md.trendUp ? "UP" : "DOWN"} + 50% pullback → subscribed 15m`,
-              );
-            }
-          }
-        }
-
-        // Stage 2: 15m confirmation (engulfing/CRT inside 4h range + 50% 15m pullback)
-        if (
-          granularity === TF_15M &&
-          md.sub15m &&
-          s15.close.length >= 5 &&
-          !s15.historyPending
-        ) {
-          // Pattern uses last closed 15m; pullback uses forming 15m (50% of prior)
-          const aligned15 =
-            (md.trendUp &&
-              (candleRangeTheoryEntry("up", s15.high, s15.low, s15.close) ||
-                engulfingCandleEntry("up", s15.open, s15.close))) ||
-            (md.trendDown &&
-              (candleRangeTheoryEntry("down", s15.high, s15.low, s15.close) ||
-                engulfingCandleEntry("down", s15.open, s15.close)));
-
-          const inside4h = withinHtfCandleRange(s4.high, s4.low, s15.close);
-          const pullback15 =
-            (md.trendUp && htfFormingPullback("up", s15.high, s15.low, 0.5)) ||
-            (md.trendDown && htfFormingPullback("down", s15.high, s15.low, 0.5));
-
-          // Store mid-stage confirmation for 1m gate
-          md.confirm15m = !!(aligned15 && inside4h);
-
-          if (md.confirm15m && pullback15 && !md.sub1m) {
-            md.sub1m = true;
-            subscribeCandles(symbol, TF_1M);
+          if ((md.trendUp || md.trendDown) && pullback1h && !md.sub5m) {
+            md.sub5m = true;
+            subscribeCandles(symbol, TF_5M);
             sendMessage(
-              `🔎 ${symbol} 15m confirm (CRT/engulf + inside 4h + 50% pullback) → subscribed 1m`,
+              `📐 ${symbol} 1h trend ${md.trendUp ? "UP" : "DOWN"} (EMA21/50 + continuation) + 50% pullback → subscribed 5m`,
             );
           }
         }
 
-        // Stage 3: 1m entry on CRT/engulfing (only when higher stages active)
+        // Stage 2: 5m trendContinuation inside 1h range + 50% 5m pullback
+        if (
+          granularity === TF_5M &&
+          md.sub5m &&
+          s5.close.length >= 5 &&
+          !s5.historyPending
+        ) {
+          const aligned5 =
+            (md.trendUp &&
+              trendContinuation(
+                "up",
+                s5.open,
+                s5.close,
+                s5.high,
+                s5.low,
+              )) ||
+            (md.trendDown &&
+              trendContinuation(
+                "down",
+                s5.open,
+                s5.close,
+                s5.high,
+                s5.low,
+              ));
+
+          const inside1h = withinHtfCandleRange(s1h.high, s1h.low, s5.close);
+          const pullback5 =
+            (md.trendUp && htfFormingPullback("up", s5.high, s5.low, 0.5)) ||
+            (md.trendDown && htfFormingPullback("down", s5.high, s5.low, 0.5));
+
+          md.confirm5m = !!(aligned5 && inside1h);
+
+          if (md.confirm5m && pullback5 && !md.sub1m) {
+            md.sub1m = true;
+            subscribeCandles(symbol, TF_1M);
+            sendMessage(
+              `🔎 ${symbol} 5m confirm (trendContinuation + inside 1h + 50% pullback) → subscribed 1m`,
+            );
+          }
+        }
+
+        // Stage 3: 1m entry
         if (
           granularity === TF_1M &&
           md.sub1m &&
           isNewCandle &&
           !s1.historyPending &&
           s1.close.length >= 5 &&
-          s4.close.length >= 5
+          s1h.close.length >= 55
         ) {
-          // Re-validate 4h context
-          const trend = fourHourTrend(s4.open, s4.close);
+          const trend = oneHourTrend(s1h.open, s1h.high, s1h.low, s1h.close);
           md.trendUp = trend === "up";
           md.trendDown = trend === "down";
-          const prev4 = s4.close.length - 2;
-          const prevColorOk =
-            (md.trendUp && bullish(s4.open, s4.close, prev4)) ||
-            (md.trendDown && bearish(s4.open, s4.close, prev4));
-          const pullback4 =
-            (md.trendUp && htfFormingPullback("up", s4.high, s4.low, 0.5)) ||
-            (md.trendDown && htfFormingPullback("down", s4.high, s4.low, 0.5));
+          const pullback1h =
+            (md.trendUp && htfFormingPullback("up", s1h.high, s1h.low, 0.5)) ||
+            (md.trendDown && htfFormingPullback("down", s1h.high, s1h.low, 0.5));
 
           const long1m =
             md.trendUp &&
-            prevColorOk &&
-            pullback4 &&
-            md.confirm15m &&
-            withinHtfCandleRange(s4.high, s4.low, s1.close) &&
-            (candleRangeTheoryEntry("up", s1.high, s1.low, s1.close) ||
+            pullback1h &&
+            md.confirm5m &&
+            withinHtfCandleRange(s1h.high, s1h.low, s1.close) &&
+            (candleRangeTheoryEntry("up", s1.high, s1.low, s1.close, s1.open) ||
               engulfingCandleEntry("up", s1.open, s1.close));
 
           const short1m =
             md.trendDown &&
-            prevColorOk &&
-            pullback4 &&
-            md.confirm15m &&
-            withinHtfCandleRange(s4.high, s4.low, s1.close) &&
-            (candleRangeTheoryEntry("down", s1.high, s1.low, s1.close) ||
+            pullback1h &&
+            md.confirm5m &&
+            withinHtfCandleRange(s1h.high, s1h.low, s1.close) &&
+            (candleRangeTheoryEntry("down", s1.high, s1.low, s1.close, s1.open) ||
               engulfingCandleEntry("down", s1.open, s1.close));
 
           if (md.canAlert && alertSymbols.includes(symbol)) {
             if (long1m) {
-              sendMessage(`Bullish 4h→15m→1m on ${symbol}`);
+              sendMessage(`Bullish 1h→5m→1m on ${symbol}`);
               md.canAlert = false;
             } else if (short1m) {
-              sendMessage(`Bearish 4h→15m→1m on ${symbol}`);
+              sendMessage(`Bearish 1h→5m→1m on ${symbol}`);
               md.canAlert = false;
             }
           }
@@ -1180,7 +1181,7 @@ async function connectWebSocket() {
             }
           }
 
-          // Exit on opposite 4h trend
+          // Exit on opposite 1h trend
           const openPos = positions.filter(
             (p) =>
               p?.name === symbol &&
@@ -1192,13 +1193,13 @@ async function connectWebSocket() {
             if (contractState?.state === "CLOSING") continue;
             if (position.type === "MULTUP" && md.trendDown) {
               try {
-                closePosition(symbol, contractId, "Opposite 4h trend");
+                closePosition(symbol, contractId, "Opposite 1h trend");
               } catch (error) {
                 sendMessage(String(error));
               }
             } else if (position.type === "MULTDOWN" && md.trendUp) {
               try {
-                closePosition(symbol, contractId, "Opposite 4h trend");
+                closePosition(symbol, contractId, "Opposite 1h trend");
               } catch (error) {
                 sendMessage(String(error));
               }
@@ -1580,11 +1581,11 @@ async function connectWebSocket() {
 
                 send({ contracts_for: symbol });
                 // Always resubscribe 4h; only resubscribe lower TFs if already staged
-                subscribeCandles(symbol, TF_4H);
+                subscribeCandles(symbol, TF_1H);
                 await new Promise((r) => setTimeout(r, 300));
                 const md = marketData[symbol];
-                if (md?.sub15m) {
-                  subscribeCandles(symbol, TF_15M);
+                if (md?.sub5m) {
+                  subscribeCandles(symbol, TF_5M);
                   await new Promise((r) => setTimeout(r, 300));
                 }
                 if (md?.sub1m) {
