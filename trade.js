@@ -809,10 +809,10 @@ async function connectWebSocket() {
 
         balance = Math.trunc(balance);
 
-        if (balance < 7) {
+        if (balance < 3) {
           amount = 1;
         } else {
-          const forefeit = 2 ** Math.floor(Math.log2(balance / 7) + 1);
+          const forefeit = 2 ** Math.floor(Math.log2(balance / 3) + 1);
 
           amount = Math.min(1000, forefeit);
         }
