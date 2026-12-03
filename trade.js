@@ -6,7 +6,14 @@ import axios from "axios";
 import { MongoClient } from "mongodb";
 import dotenv from "dotenv";
 
-import { htfFormingPullback, trendContinuation } from "./util.js";
+import {
+  trendContinuation,
+  recentEmaCross,
+  calculateEMA,
+  lastFourNearEma21,
+  oneMinuteTrend21_50,
+  calculateHeikinAshi,
+} from "./util.js";
 
 dotenv.config();
 
@@ -42,9 +49,12 @@ let authorized = false;
 let portfolioSynced = false;
 let lastBalance = null;
 
-// Strategy: 1-minute — trend on normal candles, filters/entry on Heiken Ashi
-// Trend: EMA50 vs EMA100 on last closed normal 1m close
-// Filters/entry on HA: side of EMA50, trendContinuation, 50% pullback
+// Strategy: 1-minute only
+// Trend (normal candles): EMA21 vs EMA50 on last closed bar
+// Filters/entry (Heikin Ashi structure; EMA values from normal closes):
+//   1) last 4 HA candles (incl. forming) near EMA21 (touch or beyond in trend direction)
+//   2) trendContinuation on HA
+//   3) EMA21/50 cross within last 50 bars on normal closes (aligned with trend)
 // portion = stake divisor for SL; rr = TP multiple of SL
 const TF_1M = 60;
 const PAIR_ID = "m1";
@@ -70,70 +80,6 @@ function emptySeries() {
     historyPending: false,
     lastHistoryAt: 0,
   };
-}
-
-/**
- * Convert regular OHLC series (oldest→newest) to Heiken Ashi OHLC arrays.
- * HA close = (O+H+L+C)/4
- * HA open  = (prev HA open + prev HA close)/2  (first bar uses (O+C)/2)
- * HA high  = max(H, HA open, HA close)
- * HA low   = min(L, HA open, HA close)
- */
-function toHeikenAshi(open, high, low, close) {
-  const n = close.length;
-  const haOpen = new Array(n);
-  const haHigh = new Array(n);
-  const haLow = new Array(n);
-  const haClose = new Array(n);
-  if (n === 0)
-    return { open: haOpen, high: haHigh, low: haLow, close: haClose };
-
-  for (let i = 0; i < n; i++) {
-    haClose[i] = (open[i] + high[i] + low[i] + close[i]) / 4;
-    if (i === 0) {
-      haOpen[i] = (open[i] + close[i]) / 2;
-    } else {
-      haOpen[i] = (haOpen[i - 1] + haClose[i - 1]) / 2;
-    }
-    haHigh[i] = Math.max(high[i], haOpen[i], haClose[i]);
-    haLow[i] = Math.min(low[i], haOpen[i], haClose[i]);
-  }
-  return { open: haOpen, high: haHigh, low: haLow, close: haClose };
-}
-
-/**
- * 1m trend from EMA50 vs EMA100 on last closed normal close.
- * Returns "up" | "down" | "none".
- */
-function oneMinuteTrend(close) {
-  const len = close.length;
-  const prev = len - 2;
-  if (prev < 100) return "none";
-  const ema50 = calculateEMA(close, 50);
-  const ema100 = calculateEMA(close, 100);
-  if (ema50[prev] > ema100[prev]) return "up";
-  if (ema50[prev] < ema100[prev]) return "down";
-  return "none";
-}
-
-/**
- * Candle highs/lows vs EMA50 (EMA from emaClose, usually normal close).
- * up   → last closed low AND forming low both above EMA50
- * down → last closed high AND forming high both below EMA50
- */
-function candlesOnTrendSideOfEma50(trend, high, low, emaClose) {
-  const len = high.length;
-  if (len < 2 || emaClose.length !== len) return false;
-  const prev = len - 2;
-  const forming = len - 1;
-  const ema50 = calculateEMA(emaClose, 50);
-  if (trend === "up") {
-    return low[prev] > ema50[prev] && low[forming] > ema50[forming];
-  }
-  if (trend === "down") {
-    return high[prev] < ema50[prev] && high[forming] < ema50[forming];
-  }
-  return false;
 }
 
 function subscribeCandles(symbol, granularity) {
@@ -212,7 +158,7 @@ const alertSymbols = [
   // "R_25",
   // "1HZ50V",
   // "R_50",
-  // "1HZ75V",
+  "1HZ75V",
   // "R_75",
   // "1HZ100V",
   // "R_100",
@@ -267,23 +213,6 @@ function send(message) {
   }
 }
 
-function calculateEMA(prices, period) {
-  const k = 2 / (period + 1);
-
-  const emaArray = [];
-
-  if (!prices.length) {
-    return emaArray;
-  }
-
-  emaArray[0] = prices[0];
-
-  for (let i = 1; i < prices.length; i++) {
-    emaArray[i] = prices[i] * k + emaArray[i - 1] * (1 - k);
-  }
-
-  return emaArray;
-}
 
 const sendMessage = async (message) => {
   try {
@@ -355,7 +284,10 @@ function clearPairPending(symbol, pairId) {
 function findPairPendingProposal(symbol) {
   const md = marketData[symbol];
   if (!md) return null;
-  if (md.tradeState === "PROPOSAL_PENDING" || md.tradeState === "BUY_PENDING") {
+  if (
+    md.tradeState === "PROPOSAL_PENDING" ||
+    md.tradeState === "BUY_PENDING"
+  ) {
     return { pairId: PAIR_ID, pair: md };
   }
   return null;
@@ -1043,32 +975,36 @@ async function connectWebSocket() {
           series.low[last] = Number(data.ohlc.low);
         }
 
-        // ---- 1-minute strategy: trend on normal, filters on Heiken Ashi ----
+
+
+
+
+        // ---- 1-minute strategy: trend/EMAs on normal; structure on Heikin Ashi ----
         if (granularity !== TF_1M) return;
 
         const raw = md.series[TF_1M];
         if (!raw || raw.historyPending || raw.close.length < 105) return;
 
-        // Trend from normal (raw) candles
-        const trend = oneMinuteTrend(raw.close);
+        // Trend + EMA cross from normal candles only
+        const trend = oneMinuteTrend21_50(raw.close);
         md.trendUp = trend === "up";
         md.trendDown = trend === "down";
         if (!md.trendUp && !md.trendDown) return;
 
-        // Filters + entry use Heiken Ashi derived from 1m OHLC
-        const ha = toHeikenAshi(raw.open, raw.high, raw.low, raw.close);
+        const ema21 = calculateEMA(raw.close, 21);
+        const ema50 = calculateEMA(raw.close, 50);
+        const cross = recentEmaCross(ema21, ema50, 50);
+        if (md.trendUp && cross !== "bullish") return;
+        if (md.trendDown && cross !== "bearish") return;
 
-        // HA highs/lows vs EMA50 computed on normal close
-        if (!candlesOnTrendSideOfEma50(trend, ha.high, ha.low, raw.close))
-          return;
+        // Structure filters on Heikin Ashi (EMA21 distance still uses normal emaClose)
+        const ha = calculateHeikinAshi(raw.open, raw.high, raw.low, raw.close);
 
-        // trendContinuation on HA structure
-        if (!trendContinuation(trend, ha.open, ha.close, ha.high, ha.low))
-          return;
+        // Last 4 HA candles (incl. current) touched EMA21 or beyond in trend direction
+        if (!lastFourNearEma21(trend, ha.high, ha.low, raw.close)) return;
 
-        // Forming HA candle has reached 50% of previous HA candle range → enter now
-        const pullback50 = htfFormingPullback(trend, ha.high, ha.low, 0.5);
-        if (!pullback50) return;
+        // trendContinuation on HA
+        if (!trendContinuation(trend, ha.open, ha.close, ha.high, ha.low)) return;
 
         // Exit open positions if trend flipped against them
         const openPos = positions.filter(
@@ -1082,13 +1018,13 @@ async function connectWebSocket() {
           if (contractState?.state === "CLOSING") continue;
           if (position.type === "MULTUP" && md.trendDown) {
             try {
-              closePosition(symbol, contractId, "Opposite 1m EMA50/100 trend");
+              closePosition(symbol, contractId, "Opposite 1m EMA21/50 trend");
             } catch (error) {
               sendMessage(String(error));
             }
           } else if (position.type === "MULTDOWN" && md.trendUp) {
             try {
-              closePosition(symbol, contractId, "Opposite 1m EMA50/100 trend");
+              closePosition(symbol, contractId, "Opposite 1m EMA21/50 trend");
             } catch (error) {
               sendMessage(String(error));
             }
@@ -1114,12 +1050,11 @@ async function connectWebSocket() {
 
         if (md.canAlert && alertSymbols.includes(symbol)) {
           sendMessage(
-            `${md.trendUp ? "Bullish" : "Bearish"} 1m (normal trend / HA filters) + 50% HA pullback on ${symbol}`,
+            `${md.trendUp ? "Bullish" : "Bearish"} 1m normal EMA21/50 trend + HA near EMA21 + HA continuation + recent cross on ${symbol}`,
           );
           md.canAlert = false;
         }
 
-        // Enter immediately on 50% touch (forming candle) — not waiting for bar close
         if (md.trendUp) {
           md.entryCandle = data.ohlc.open_time;
           setPairPending(symbol, PAIR_ID, "PROPOSAL_PENDING");

@@ -479,6 +479,61 @@ export function htfFormingPullback(trend, high, low, pct = 0.5) {
   return false;
 }
 
+
+/**
+ * EMA series aligned with prices (oldest → newest).
+ */
+export function calculateEMA(prices, period) {
+  const n = prices.length;
+  const out = new Array(n);
+  if (n === 0) return out;
+  const k = 2 / (period + 1);
+  out[0] = prices[0];
+  for (let i = 1; i < n; i++) {
+    out[i] = prices[i] * k + out[i - 1] * (1 - k);
+  }
+  return out;
+}
+
+/**
+ * Last four bars (including forming = len-1) interact with EMA21.
+ * high/low may be HA; emaClose should be normal closes (EMA only on normal).
+ * up:   touched EMA21 (high>=ema>=low) OR low <= EMA21
+ * down: touched EMA21 OR high >= EMA21
+ * All four bars must satisfy.
+ */
+export function lastFourNearEma21(trend, high, low, emaClose) {
+  const len = high.length;
+  if (len < 4 || emaClose.length !== len) return false;
+  const ema21 = calculateEMA(emaClose, 21);
+  for (let i = len - 4; i < len; i++) {
+    const touched = high[i] >= ema21[i] && ema21[i] >= low[i];
+    if (trend === "up") {
+      if (!(touched || low[i] <= ema21[i])) return false;
+    } else if (trend === "down") {
+      if (!(touched || high[i] >= ema21[i])) return false;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * 1m trend from EMA21 vs EMA50 on last closed bar.
+ * Returns "up" | "down" | "none".
+ */
+export function oneMinuteTrend21_50(close) {
+  const len = close.length;
+  const prev = len - 2;
+  if (prev < 50) return "none";
+  const ema21 = calculateEMA(close, 21);
+  const ema50 = calculateEMA(close, 50);
+  if (ema21[prev] > ema50[prev]) return "up";
+  if (ema21[prev] < ema50[prev]) return "down";
+  return "none";
+}
+
 export function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
