@@ -6,13 +6,7 @@ import axios from "axios";
 import { MongoClient } from "mongodb";
 import dotenv from "dotenv";
 
-import {
-  htfFormingPullback,
-  candleRangeTheoryEntry,
-  engulfingCandleEntry,
-  withinHtfCandleRange,
-  trendContinuation,
-} from "./util.js";
+import { htfFormingPullback, trendContinuation } from "./util.js";
 
 dotenv.config();
 
@@ -48,16 +42,15 @@ let authorized = false;
 let portfolioSynced = false;
 let lastBalance = null;
 
-// Progressive TF strategy: 1h bias → 5m confirm → 1m entry
-// Subscribe only as each stage confirms (reduces rate limit load)
+// Strategy: 1-minute — trend on normal candles, filters/entry on Heiken Ashi
+// Trend: EMA50 vs EMA100 on last closed normal 1m close
+// Filters/entry on HA: side of EMA50, trendContinuation, 50% pullback
 // portion = stake divisor for SL; rr = TP multiple of SL
-const TF_1H = 3600;
-const TF_5M = 300;
 const TF_1M = 60;
-const PAIR_ID = "1h_5m_1m";
+const PAIR_ID = "m1";
 const PORTION = 4;
 const RR = 3;
-const ALL_TFS = [TF_1H, TF_5M, TF_1M];
+const ALL_TFS = [TF_1M];
 const HISTORY_RESYNC_MS = 15 * 60 * 1000;
 const subscribedContracts = new Set();
 const contractStates = new Map();
@@ -80,30 +73,67 @@ function emptySeries() {
 }
 
 /**
- * 1h trend: EMA21 vs EMA50 on last closed bar + trendContinuation in that direction.
+ * Convert regular OHLC series (oldest→newest) to Heiken Ashi OHLC arrays.
+ * HA close = (O+H+L+C)/4
+ * HA open  = (prev HA open + prev HA close)/2  (first bar uses (O+C)/2)
+ * HA high  = max(H, HA open, HA close)
+ * HA low   = min(L, HA open, HA close)
+ */
+function toHeikenAshi(open, high, low, close) {
+  const n = close.length;
+  const haOpen = new Array(n);
+  const haHigh = new Array(n);
+  const haLow = new Array(n);
+  const haClose = new Array(n);
+  if (n === 0)
+    return { open: haOpen, high: haHigh, low: haLow, close: haClose };
+
+  for (let i = 0; i < n; i++) {
+    haClose[i] = (open[i] + high[i] + low[i] + close[i]) / 4;
+    if (i === 0) {
+      haOpen[i] = (open[i] + close[i]) / 2;
+    } else {
+      haOpen[i] = (haOpen[i - 1] + haClose[i - 1]) / 2;
+    }
+    haHigh[i] = Math.max(high[i], haOpen[i], haClose[i]);
+    haLow[i] = Math.min(low[i], haOpen[i], haClose[i]);
+  }
+  return { open: haOpen, high: haHigh, low: haLow, close: haClose };
+}
+
+/**
+ * 1m trend from EMA50 vs EMA100 on last closed normal close.
  * Returns "up" | "down" | "none".
  */
-function oneHourTrend(open, high, low, close) {
+function oneMinuteTrend(close) {
   const len = close.length;
   const prev = len - 2;
-  if (prev < 50) return "none";
-  const ema21 = calculateEMA(close, 21);
+  if (prev < 100) return "none";
   const ema50 = calculateEMA(close, 50);
-  const up = ema21[prev] > ema50[prev];
-  const down = ema21[prev] < ema50[prev];
-  if (
-    up &&
-    trendContinuation("up", open, close, high, low)
-  ) {
-    return "up";
-  }
-  if (
-    down &&
-    trendContinuation("down", open, close, high, low)
-  ) {
-    return "down";
-  }
+  const ema100 = calculateEMA(close, 100);
+  if (ema50[prev] > ema100[prev]) return "up";
+  if (ema50[prev] < ema100[prev]) return "down";
   return "none";
+}
+
+/**
+ * Candle highs/lows vs EMA50 (EMA from emaClose, usually normal close).
+ * up   → last closed low AND forming low both above EMA50
+ * down → last closed high AND forming high both below EMA50
+ */
+function candlesOnTrendSideOfEma50(trend, high, low, emaClose) {
+  const len = high.length;
+  if (len < 2 || emaClose.length !== len) return false;
+  const prev = len - 2;
+  const forming = len - 1;
+  const ema50 = calculateEMA(emaClose, 50);
+  if (trend === "up") {
+    return low[prev] > ema50[prev] && low[forming] > ema50[forming];
+  }
+  if (trend === "down") {
+    return high[prev] < ema50[prev] && high[forming] < ema50[forming];
+  }
+  return false;
 }
 
 function subscribeCandles(symbol, granularity) {
@@ -127,16 +157,16 @@ const symbols = [
   // "1HZ10V",
   // "R_10",
   // "1HZ15V",
-  "1HZ25V",
-  "R_25",
+  // "1HZ25V",
+  // "R_25",
   // "1HZ30V",
   // "1HZ50V",
   // "R_50",
-  "1HZ75V",
-  "R_75",
+  // "1HZ75V",
+  // "R_75",
   // "1HZ90V",
   // "1HZ100V",
-  // "R_100",
+  "R_100",
   // "JD10",
   // "JD25",
   // "JD50",
@@ -182,7 +212,7 @@ const alertSymbols = [
   // "R_25",
   // "1HZ50V",
   // "R_50",
-  "1HZ75V",
+  // "1HZ75V",
   // "R_75",
   // "1HZ100V",
   // "R_100",
@@ -203,9 +233,6 @@ symbols.forEach((symbol) => {
     series,
     multiplier_range: [],
     // Progressive subscription flags
-    sub5m: false,
-    sub1m: false,
-    confirm5m: false,
     trendUp: false,
     trendDown: false,
     tradeState: "IDLE",
@@ -328,10 +355,7 @@ function clearPairPending(symbol, pairId) {
 function findPairPendingProposal(symbol) {
   const md = marketData[symbol];
   if (!md) return null;
-  if (
-    md.tradeState === "PROPOSAL_PENDING" ||
-    md.tradeState === "BUY_PENDING"
-  ) {
+  if (md.tradeState === "PROPOSAL_PENDING" || md.tradeState === "BUY_PENDING") {
     return { pairId: PAIR_ID, pair: md };
   }
   return null;
@@ -711,8 +735,10 @@ async function connectWebSocket() {
       send({
         contracts_for: symbol,
       });
-      // Stage 1 only: 4h candles for every symbol
-      subscribeCandles(symbol, TF_1H);
+      // Subscribe all strategy timeframes upfront
+      for (const tf of ALL_TFS) {
+        subscribeCandles(symbol, tf);
+      }
     });
   });
 
@@ -978,6 +1004,7 @@ async function connectWebSocket() {
 
         if (isNewCandle) {
           series.openTime = data.ohlc.open_time;
+          if (granularity === TF_1M && md) md.canAlert = true;
           series.close.push(Number(data.ohlc.close));
           series.open.push(Number(data.ohlc.open));
           series.high.push(Number(data.ohlc.high));
@@ -1016,205 +1043,116 @@ async function connectWebSocket() {
           series.low[last] = Number(data.ohlc.low);
         }
 
+        // ---- 1-minute strategy: trend on normal, filters on Heiken Ashi ----
+        if (granularity !== TF_1M) return;
 
+        const raw = md.series[TF_1M];
+        if (!raw || raw.historyPending || raw.close.length < 105) return;
 
-        // ---- Progressive strategy evaluation: 1h → 5m → 1m ----
-        const s1h = md.series[TF_1H];
-        const s5 = md.series[TF_5M];
-        const s1 = md.series[TF_1M];
+        // Trend from normal (raw) candles
+        const trend = oneMinuteTrend(raw.close);
+        md.trendUp = trend === "up";
+        md.trendDown = trend === "down";
+        if (!md.trendUp && !md.trendDown) return;
 
-        // Stage 1: 1h EMA21/50 trend + trendContinuation
-        if (
-          granularity === TF_1H &&
-          s1h.close.length >= 55 &&
-          !s1h.historyPending
-        ) {
-          const trend = oneHourTrend(s1h.open, s1h.high, s1h.low, s1h.close);
-          md.trendUp = trend === "up";
-          md.trendDown = trend === "down";
+        // Filters + entry use Heiken Ashi derived from 1m OHLC
+        const ha = toHeikenAshi(raw.open, raw.high, raw.low, raw.close);
 
-          const pullback1h =
-            (md.trendUp && htfFormingPullback("up", s1h.high, s1h.low, 0.5)) ||
-            (md.trendDown && htfFormingPullback("down", s1h.high, s1h.low, 0.5));
+        // HA highs/lows vs EMA50 computed on normal close
+        if (!candlesOnTrendSideOfEma50(trend, ha.high, ha.low, raw.close))
+          return;
 
-          if ((md.trendUp || md.trendDown) && pullback1h && !md.sub5m) {
-            md.sub5m = true;
-            subscribeCandles(symbol, TF_5M);
-            sendMessage(
-              `📐 ${symbol} 1h trend ${md.trendUp ? "UP" : "DOWN"} (EMA21/50 + continuation) + 50% pullback → subscribed 5m`,
-            );
+        // trendContinuation on HA structure
+        if (!trendContinuation(trend, ha.open, ha.close, ha.high, ha.low))
+          return;
+
+        // Forming HA candle has reached 50% of previous HA candle range → enter now
+        const pullback50 = htfFormingPullback(trend, ha.high, ha.low, 0.5);
+        if (!pullback50) return;
+
+        // Exit open positions if trend flipped against them
+        const openPos = positions.filter(
+          (p) =>
+            p?.name === symbol &&
+            (p.type === "MULTUP" || p.type === "MULTDOWN"),
+        );
+        for (const position of openPos) {
+          const contractId = position.contract_id;
+          const contractState = getContractState(contractId);
+          if (contractState?.state === "CLOSING") continue;
+          if (position.type === "MULTUP" && md.trendDown) {
+            try {
+              closePosition(symbol, contractId, "Opposite 1m EMA50/100 trend");
+            } catch (error) {
+              sendMessage(String(error));
+            }
+          } else if (position.type === "MULTDOWN" && md.trendUp) {
+            try {
+              closePosition(symbol, contractId, "Opposite 1m EMA50/100 trend");
+            } catch (error) {
+              sendMessage(String(error));
+            }
           }
         }
 
-        // Stage 2: 5m trendContinuation inside 1h range + 50% 5m pullback
+        const symbolIsPending =
+          md.tradeState === "PROPOSAL_PENDING" ||
+          md.tradeState === "BUY_PENDING";
+        const hasOpen = hasOpenForSymbol(symbol);
+
         if (
-          granularity === TF_5M &&
-          md.sub5m &&
-          s5.close.length >= 5 &&
-          !s5.historyPending
+          hasOpen ||
+          symbolIsPending ||
+          md.tradeState !== "IDLE" ||
+          Math.trunc(balance) === 0 ||
+          amount == null ||
+          amount > balance ||
+          !tradeSymbols.includes(symbol)
         ) {
-          const aligned5 =
-            (md.trendUp &&
-              trendContinuation(
-                "up",
-                s5.open,
-                s5.close,
-                s5.high,
-                s5.low,
-              )) ||
-            (md.trendDown &&
-              trendContinuation(
-                "down",
-                s5.open,
-                s5.close,
-                s5.high,
-                s5.low,
-              ));
-
-          const inside1h = withinHtfCandleRange(s1h.high, s1h.low, s5.close);
-          const pullback5 =
-            (md.trendUp && htfFormingPullback("up", s5.high, s5.low, 0.5)) ||
-            (md.trendDown && htfFormingPullback("down", s5.high, s5.low, 0.5));
-
-          md.confirm5m = !!(aligned5 && inside1h);
-
-          if (md.confirm5m && pullback5 && !md.sub1m) {
-            md.sub1m = true;
-            subscribeCandles(symbol, TF_1M);
-            sendMessage(
-              `🔎 ${symbol} 5m confirm (trendContinuation + inside 1h + 50% pullback) → subscribed 1m`,
-            );
-          }
+          return;
         }
 
-        // Stage 3: 1m entry
-        if (
-          granularity === TF_1M &&
-          md.sub1m &&
-          isNewCandle &&
-          !s1.historyPending &&
-          s1.close.length >= 5 &&
-          s1h.close.length >= 55
-        ) {
-          const trend = oneHourTrend(s1h.open, s1h.high, s1h.low, s1h.close);
-          md.trendUp = trend === "up";
-          md.trendDown = trend === "down";
-          const pullback1h =
-            (md.trendUp && htfFormingPullback("up", s1h.high, s1h.low, 0.5)) ||
-            (md.trendDown && htfFormingPullback("down", s1h.high, s1h.low, 0.5));
-
-          const long1m =
-            md.trendUp &&
-            pullback1h &&
-            md.confirm5m &&
-            withinHtfCandleRange(s1h.high, s1h.low, s1.close) &&
-            (candleRangeTheoryEntry("up", s1.high, s1.low, s1.close, s1.open) ||
-              engulfingCandleEntry("up", s1.open, s1.close));
-
-          const short1m =
-            md.trendDown &&
-            pullback1h &&
-            md.confirm5m &&
-            withinHtfCandleRange(s1h.high, s1h.low, s1.close) &&
-            (candleRangeTheoryEntry("down", s1.high, s1.low, s1.close, s1.open) ||
-              engulfingCandleEntry("down", s1.open, s1.close));
-
-          const alertlong1m =
-            md.trendUp &&
-            pullback1h &&
-            md.confirm5m &&
-            withinHtfCandleRange(s1h.high, s1h.low, s1.close)
-
-          const alertshort1m =
-            md.trendDown &&
-            pullback1h &&
-            md.confirm5m &&
-            withinHtfCandleRange(s1h.high, s1h.low, s1.close)
-
-          if (md.canAlert && alertSymbols.includes(symbol)) {
-            if (alertlong1m) {
-              sendMessage(`Bullish 1h→5m→1m on ${symbol}`);
-              md.canAlert = false;
-            } else if (alertshort1m) {
-              sendMessage(`Bearish 1h→5m→1m on ${symbol}`);
-              md.canAlert = false;
-            }
-          }
-
-          const symbolIsPending =
-            md.tradeState === "PROPOSAL_PENDING" ||
-            md.tradeState === "BUY_PENDING";
-          const hasOpen = hasOpenForSymbol(symbol);
-
-          if (
-            !hasOpen &&
-            !symbolIsPending &&
-            md.tradeState === "IDLE" &&
-            Math.trunc(balance) !== 0 &&
-            amount != null &&
-            amount <= balance &&
-            tradeSymbols.includes(symbol)
-          ) {
-            if (long1m) {
-              md.entryCandle = data.ohlc.open_time;
-              setPairPending(symbol, PAIR_ID, "PROPOSAL_PENDING");
-              try {
-                await getMultiProposal(
-                  "MULTUP",
-                  symbol,
-                  amount,
-                  md.multiplier_range[0],
-                  PORTION,
-                  PAIR_ID,
-                  RR,
-                );
-              } catch (error) {
-                clearPairPending(symbol, PAIR_ID);
-                sendMessage(String(error));
-              }
-            } else if (short1m) {
-              md.entryCandle = data.ohlc.open_time;
-              setPairPending(symbol, PAIR_ID, "PROPOSAL_PENDING");
-              try {
-                await getMultiProposal(
-                  "MULTDOWN",
-                  symbol,
-                  amount,
-                  md.multiplier_range[0],
-                  PORTION,
-                  PAIR_ID,
-                  RR,
-                );
-              } catch (error) {
-                clearPairPending(symbol, PAIR_ID);
-                sendMessage(String(error));
-              }
-            }
-          }
-
-          // Exit on opposite 1h trend
-          const openPos = positions.filter(
-            (p) =>
-              p?.name === symbol &&
-              (p.type === "MULTUP" || p.type === "MULTDOWN"),
+        if (md.canAlert && alertSymbols.includes(symbol)) {
+          sendMessage(
+            `${md.trendUp ? "Bullish" : "Bearish"} 1m (normal trend / HA filters) + 50% HA pullback on ${symbol}`,
           );
-          for (const position of openPos) {
-            const contractId = position.contract_id;
-            const contractState = getContractState(contractId);
-            if (contractState?.state === "CLOSING") continue;
-            if (position.type === "MULTUP" && md.trendDown) {
-              try {
-                closePosition(symbol, contractId, "Opposite 1h trend");
-              } catch (error) {
-                sendMessage(String(error));
-              }
-            } else if (position.type === "MULTDOWN" && md.trendUp) {
-              try {
-                closePosition(symbol, contractId, "Opposite 1h trend");
-              } catch (error) {
-                sendMessage(String(error));
-              }
-            }
+          md.canAlert = false;
+        }
+
+        // Enter immediately on 50% touch (forming candle) — not waiting for bar close
+        if (md.trendUp) {
+          md.entryCandle = data.ohlc.open_time;
+          setPairPending(symbol, PAIR_ID, "PROPOSAL_PENDING");
+          try {
+            await getMultiProposal(
+              "MULTUP",
+              symbol,
+              amount,
+              md.multiplier_range[0],
+              PORTION,
+              PAIR_ID,
+              RR,
+            );
+          } catch (error) {
+            clearPairPending(symbol, PAIR_ID);
+            sendMessage(String(error));
+          }
+        } else if (md.trendDown) {
+          md.entryCandle = data.ohlc.open_time;
+          setPairPending(symbol, PAIR_ID, "PROPOSAL_PENDING");
+          try {
+            await getMultiProposal(
+              "MULTDOWN",
+              symbol,
+              amount,
+              md.multiplier_range[0],
+              PORTION,
+              PAIR_ID,
+              RR,
+            );
+          } catch (error) {
+            clearPairPending(symbol, PAIR_ID);
+            sendMessage(String(error));
           }
         }
 
@@ -1592,15 +1530,8 @@ async function connectWebSocket() {
 
                 send({ contracts_for: symbol });
                 // Always resubscribe 4h; only resubscribe lower TFs if already staged
-                subscribeCandles(symbol, TF_1H);
-                await new Promise((r) => setTimeout(r, 300));
-                const md = marketData[symbol];
-                if (md?.sub5m) {
-                  subscribeCandles(symbol, TF_5M);
-                  await new Promise((r) => setTimeout(r, 300));
-                }
-                if (md?.sub1m) {
-                  subscribeCandles(symbol, TF_1M);
+                for (const tf of ALL_TFS) {
+                  subscribeCandles(symbol, tf);
                   await new Promise((r) => setTimeout(r, 300));
                 }
               }
