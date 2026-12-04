@@ -10,9 +10,8 @@ import {
   trendContinuation,
   recentEmaCross,
   calculateEMA,
-  lastFourNearEma21,
-  oneMinuteTrend21_50,
-  calculateHeikinAshi,
+  lastFourNearEma,
+  oneMinuteTrend14_21,
 } from "./util.js";
 
 dotenv.config();
@@ -49,12 +48,12 @@ let authorized = false;
 let portfolioSynced = false;
 let lastBalance = null;
 
-// Strategy: 1-minute only
-// Trend (normal candles): EMA21 vs EMA50 on last closed bar
-// Filters/entry (Heikin Ashi structure; EMA values from normal closes):
-//   1) last 4 HA candles (incl. forming) near EMA21 (touch or beyond in trend direction)
-//   2) trendContinuation on HA
-//   3) EMA21/50 cross within last 50 bars on normal closes (aligned with trend)
+// Strategy: 1-minute only — normal candles for everything
+// Trend: EMA14 vs EMA21 on last closed bar
+// Entry filters:
+//   1) last 4 candles (incl. forming) near EMA14 (touch or beyond in trend direction)
+//   2) trendContinuation
+//   3) EMA14/21 cross within last 50 bars (aligned with trend)
 // portion = stake divisor for SL; rr = TP multiple of SL
 const TF_1M = 60;
 const PAIR_ID = "m1";
@@ -103,16 +102,16 @@ const symbols = [
   // "1HZ10V",
   // "R_10",
   // "1HZ15V",
-  // "1HZ25V",
-  // "R_25",
+  "1HZ25V",
+  "R_25",
   // "1HZ30V",
   // "1HZ50V",
   // "R_50",
-  // "1HZ75V",
-  // "R_75",
+  "1HZ75V",
+  "R_75",
   // "1HZ90V",
   // "1HZ100V",
-  "R_100",
+  // "R_100",
   // "JD10",
   // "JD25",
   // "JD50",
@@ -741,10 +740,10 @@ async function connectWebSocket() {
 
         balance = Math.trunc(balance);
 
-        if (balance < 3) {
+        if (balance < 7) {
           amount = 1;
         } else {
-          const forefeit = 2 ** Math.floor(Math.log2(balance / 3) + 1);
+          const forefeit = 2 ** Math.floor(Math.log2(balance / 7) + 1);
 
           amount = Math.min(1000, forefeit);
         }
@@ -979,32 +978,29 @@ async function connectWebSocket() {
 
 
 
-        // ---- 1-minute strategy: trend/EMAs on normal; structure on Heikin Ashi ----
+        // ---- 1-minute strategy: EMA14/21 on normal candles only ----
         if (granularity !== TF_1M) return;
 
-        const raw = md.series[TF_1M];
-        if (!raw || raw.historyPending || raw.close.length < 105) return;
+        const s = md.series[TF_1M];
+        if (!s || s.historyPending || s.close.length < 55) return;
 
-        // Trend + EMA cross from normal candles only
-        const trend = oneMinuteTrend21_50(raw.close);
+        const trend = oneMinuteTrend14_21(s.close);
         md.trendUp = trend === "up";
         md.trendDown = trend === "down";
         if (!md.trendUp && !md.trendDown) return;
 
-        const ema21 = calculateEMA(raw.close, 21);
-        const ema50 = calculateEMA(raw.close, 50);
-        const cross = recentEmaCross(ema21, ema50, 50);
+        // Recent EMA14/21 cross within last 50 bars, aligned with trend
+        const ema14 = calculateEMA(s.close, 14);
+        const ema21 = calculateEMA(s.close, 21);
+        const cross = recentEmaCross(ema14, ema21, 50);
         if (md.trendUp && cross !== "bullish") return;
         if (md.trendDown && cross !== "bearish") return;
 
-        // Structure filters on Heikin Ashi (EMA21 distance still uses normal emaClose)
-        const ha = calculateHeikinAshi(raw.open, raw.high, raw.low, raw.close);
+        // Last 4 normal candles (incl. current) near EMA14
+        if (!lastFourNearEma(trend, s.high, s.low, s.close, 14)) return;
 
-        // Last 4 HA candles (incl. current) touched EMA21 or beyond in trend direction
-        if (!lastFourNearEma21(trend, ha.high, ha.low, raw.close)) return;
-
-        // trendContinuation on HA
-        if (!trendContinuation(trend, ha.open, ha.close, ha.high, ha.low)) return;
+        // trendContinuation on normal candles
+        if (!trendContinuation(trend, s.open, s.close, s.high, s.low)) return;
 
         // Exit open positions if trend flipped against them
         const openPos = positions.filter(
@@ -1018,13 +1014,13 @@ async function connectWebSocket() {
           if (contractState?.state === "CLOSING") continue;
           if (position.type === "MULTUP" && md.trendDown) {
             try {
-              closePosition(symbol, contractId, "Opposite 1m EMA21/50 trend");
+              closePosition(symbol, contractId, "Opposite 1m EMA14/21 trend");
             } catch (error) {
               sendMessage(String(error));
             }
           } else if (position.type === "MULTDOWN" && md.trendUp) {
             try {
-              closePosition(symbol, contractId, "Opposite 1m EMA21/50 trend");
+              closePosition(symbol, contractId, "Opposite 1m EMA14/21 trend");
             } catch (error) {
               sendMessage(String(error));
             }
@@ -1050,7 +1046,7 @@ async function connectWebSocket() {
 
         if (md.canAlert && alertSymbols.includes(symbol)) {
           sendMessage(
-            `${md.trendUp ? "Bullish" : "Bearish"} 1m normal EMA21/50 trend + HA near EMA21 + HA continuation + recent cross on ${symbol}`,
+            `${md.trendUp ? "Bullish" : "Bearish"} 1m EMA14/21 + near EMA14 + continuation + recent cross on ${symbol}`,
           );
           md.canAlert = false;
         }
