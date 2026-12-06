@@ -519,10 +519,6 @@ export function lastFourNearEma(trend, high, low, emaClose, period = 21) {
   return true;
 }
 
-/** @deprecated use lastFourNearEma(..., 21) */
-export function lastFourNearEma21(trend, high, low, emaClose) {
-  return lastFourNearEma(trend, high, low, emaClose, 21);
-}
 
 /**
  * 1m trend from EMA21 vs EMA50 on last closed bar.
