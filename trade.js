@@ -52,10 +52,7 @@ let lastBalance = null;
 
 // Strategy: 1-minute only — normal candles for everything
 // Trend: EMA14 vs EMA21 on last closed bar
-// Setup:
-//   1) last closed candle crossed EMA21 and is same colour as trend
-//   2) trendContinuation
-// Entry: forming candle pulls back to 50% of previous candle range
+// Setup: last closed candle crossed EMA21 and is same colour as trend or trendContinuation and last four candles near EMA21
 // portion = stake divisor for SL; rr = TP multiple of SL
 const TF_1M = 60;
 const PAIR_ID = "m1";
@@ -992,12 +989,14 @@ async function connectWebSocket() {
           (md.trendUp && bullish(s.open, s.close, prev)) ||
           (md.trendDown && bearish(s.open, s.close, prev));
 
-        if (
-          (!crossed21 && !colorOk) ||
-          (!trendContinuation(trend, s.open, s.close, s.high, s.low) &&
-            !lastFourNearEma(trend, s.high, s.low, s.close, 21))
-        )
-          return;
+        //Last four candles near EMA21 and trend continues
+        const contOk = trendContinuation(trend, s.open, s.close, s.high, s.low);
+        const near21 = lastFourNearEma(trend, s.high, s.low, s.close, 21);
+
+        const pairCrossColor = crossed21 && colorOk;
+        const pairContNear = contOk && near21;
+
+        if (!pairCrossColor && !pairContNear) return;
 
         // Exit open positions if trend flipped against them
         const openPos = positions.filter(
