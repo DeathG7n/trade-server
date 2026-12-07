@@ -9,11 +9,11 @@ import dotenv from "dotenv";
 import {
   trendContinuation,
   calculateEMA,
-  oneMinuteTrend14_21,
+  getTrend,
   crossedEma,
   bullish,
   bearish,
-  anyOfLastFourBeyondEma21,
+  anyOfLastFourBeyondEma,
 } from "./util.js";
 
 dotenv.config();
@@ -979,18 +979,19 @@ async function connectWebSocket() {
         if (granularity === TF_15M) {
           if (!s15 || s15.historyPending || s15.close.length < 30) return;
 
-          const htfTrend = oneMinuteTrend14_21(s15.close);
+          const htfTrend = getTrend(s15.close, 14, 21);
           md.trendUpHtf = htfTrend === "up";
           md.trendDownHtf = htfTrend === "down";
           md.trendUp = md.trendUpHtf;
           md.trendDown = md.trendDownHtf;
           if (!md.trendUp && !md.trendDown) return;
 
-          const htfZone = anyOfLastFourBeyondEma21(
+          const htfZone = anyOfLastFourBeyondEma(
             htfTrend,
             s15.high,
             s15.low,
             s15.close,
+            21
           );
           if (!htfZone) return;
 
@@ -1044,7 +1045,7 @@ async function connectWebSocket() {
         }
 
         // Re-validate HTF still active
-        const htfTrend = oneMinuteTrend14_21(s15.close);
+        const htfTrend = getTrend(s15.close, 14, 21);
         md.trendUpHtf = htfTrend === "up";
         md.trendDownHtf = htfTrend === "down";
         md.trendUp = md.trendUpHtf;
@@ -1052,24 +1053,24 @@ async function connectWebSocket() {
         if (!md.trendUp && !md.trendDown) return;
 
         if (
-          !anyOfLastFourBeyondEma21(htfTrend, s15.high, s15.low, s15.close)
+          !anyOfLastFourBeyondEma(htfTrend, s15.high, s15.low, s15.close, 21)
         ) {
           return;
         }
 
         // LTF trend must align with HTF
-        const ltfTrend = oneMinuteTrend14_21(s1.close);
+        const ltfTrend = getTrend(s1.close, 21, 50);
         if (ltfTrend !== htfTrend) return;
 
         const prev = s1.close.length - 2;
-        const ema21_1m = calculateEMA(s1.close, 21);
+        const ema50_1m = calculateEMA(s1.close, 50);
 
-        // Pair A: crossed EMA21 + same colour as trend
-        const crossed21 = crossedEma(s1.high, s1.low, prev, ema21_1m);
+        // Pair A: crossed EMA50 + same colour as trend
+        const crossed50 = crossedEma(s1.high, s1.low, prev, ema50_1m);
         const colorOk =
           (md.trendUp && bullish(s1.open, s1.close, prev)) ||
           (md.trendDown && bearish(s1.open, s1.close, prev));
-        const pairCrossColor = crossed21 && colorOk;
+        const pairCrossColor = crossed50 && colorOk;
 
         // Pair B: trendContinuation + any of last 4 beyond EMA21
         const contOk = !!trendContinuation(
@@ -1079,13 +1080,14 @@ async function connectWebSocket() {
           s1.high,
           s1.low,
         );
-        const near21 = anyOfLastFourBeyondEma21(
+        const near50 = anyOfLastFourBeyondEma(
           ltfTrend,
           s1.high,
           s1.low,
           s1.close,
+          50
         );
-        const pairContNear = contOk && near21;
+        const pairContNear = contOk && near50;
 
         if (!pairCrossColor && !pairContNear) return;
 
@@ -1133,7 +1135,7 @@ async function connectWebSocket() {
 
         if (md.canAlert && alertSymbols.includes(symbol)) {
           sendMessage(
-            `${md.trendUp ? "Bullish" : "Bearish"} 15m HTF + 1m setup (${pairCrossColor ? "cross+color" : "cont+near21"}) on ${symbol}`,
+            `${md.trendUp ? "Bullish" : "Bearish"} 15m HTF + 1m setup (${pairCrossColor ? "cross+color" : "cont+near50"}) on ${symbol}`,
           );
           md.canAlert = false;
         }

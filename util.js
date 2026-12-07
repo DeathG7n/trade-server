@@ -502,42 +502,31 @@ export function calculateEMA(prices, period) {
  * up   → low <= EMA21
  * down → high >= EMA21
  */
-export function anyOfLastFourBeyondEma21(trend, high, low, emaClose) {
+export function anyOfLastFourBeyondEma(trend, high, low, emaClose, period) {
   const len = high.length;
   if (len < 4 || emaClose.length !== len) return false;
-  const ema21 = calculateEMA(emaClose, 21);
+  const ema = calculateEMA(emaClose, period);
   for (let i = len - 4; i < len; i++) {
-    if (trend === "up" && low[i] <= ema21[i]) return true;
-    if (trend === "down" && high[i] >= ema21[i]) return true;
+    if (trend === "up" && low[i] <= ema[i]) return true;
+    if (trend === "down" && high[i] >= ema[i]) return true;
   }
   return false;
 }
 
 
 
-export function oneMinuteTrend21_50(close) {
-  const len = close.length;
-  const prev = len - 2;
-  if (prev < 50) return "none";
-  const ema21 = calculateEMA(close, 21);
-  const ema50 = calculateEMA(close, 50);
-  if (ema21[prev] > ema50[prev]) return "up";
-  if (ema21[prev] < ema50[prev]) return "down";
-  return "none";
-}
-
 /**
- * 1m trend from EMA14 vs EMA21 on last closed bar.
+ * 1m trend from fastEma vs slowEma on last closed bar.
  * Returns "up" | "down" | "none".
  */
-export function oneMinuteTrend14_21(close) {
+export function getTrend(close, fastPeriod, slowPeriod) {
   const len = close.length;
   const prev = len - 2;
-  if (prev < 21) return "none";
-  const ema14 = calculateEMA(close, 14);
-  const ema21 = calculateEMA(close, 21);
-  if (ema14[prev] > ema21[prev]) return "up";
-  if (ema14[prev] < ema21[prev]) return "down";
+  if (prev < slowPeriod) return "none";
+  const fastEma = calculateEMA(close, fastPeriod);
+  const slowEma = calculateEMA(close, slowPeriod);
+  if (fastEma[prev] > slowEma[prev]) return "up";
+  if (fastEma[prev] < slowEma[prev]) return "down";
   return "none";
 }
 
