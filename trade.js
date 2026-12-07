@@ -51,6 +51,7 @@ let portfolioSynced = false;
 let lastBalance = null;
 
 // Strategy: 15m HTF bias → 1m entry (normal candles)
+// Subscribe 15m first; subscribe 1m only when HTF anyOfLastFourBeyondEma21 is true
 // HTF (15m): EMA14 vs EMA21; at least one of last 4 bars beyond EMA21 (pullback)
 // LTF (1m): same trend; either (cross EMA21 + colour) OR (continuation + near EMA21)
 // portion = stake divisor for SL; rr = TP multiple of SL
@@ -59,7 +60,7 @@ const TF_1M = 60;
 const PAIR_ID = "15m_1m";
 const PORTION = 4;
 const RR = 3;
-const ALL_TFS = [TF_15M, TF_1M];
+const ALL_TFS = [TF_15M, TF_1M]; // series buckets; live subscribe is staged
 const HISTORY_RESYNC_MS = 15 * 60 * 1000;
 const subscribedContracts = new Set();
 const contractStates = new Map();
@@ -99,19 +100,19 @@ const symbols = [
   // "stpRNG3",
   // "stpRNG4",
   // "stpRNG5",
-  // "1HZ10V",
-  // "R_10",
-  // "1HZ15V",
+  "1HZ10V",
+  "R_10",
+  "1HZ15V",
   "1HZ25V",
   "R_25",
-  // "1HZ30V",
-  // "1HZ50V",
-  // "R_50",
+  "1HZ30V",
+  "1HZ50V",
+  "R_50",
   "1HZ75V",
   "R_75",
-  // "1HZ90V",
-  // "1HZ100V",
-  // "R_100",
+  "1HZ90V",
+  "1HZ100V",
+  "R_100",
   // "JD10",
   // "JD25",
   // "JD50",
@@ -177,9 +178,11 @@ symbols.forEach((symbol) => {
   marketData[symbol] = {
     series,
     multiplier_range: [],
-    // Progressive subscription flags
+    sub1m: false, // set true only after 15m pullback zone qualifies
     trendUp: false,
     trendDown: false,
+    trendUpHtf: false,
+    trendDownHtf: false,
     tradeState: "IDLE",
     pendingProposalId: null,
     canAlert: true,
@@ -662,10 +665,8 @@ async function connectWebSocket() {
       send({
         contracts_for: symbol,
       });
-      // Subscribe all strategy timeframes upfront
-      for (const tf of ALL_TFS) {
-        subscribeCandles(symbol, tf);
-      }
+      // Stage 1: 15m only (1m subscribed later when HTF zone qualifies)
+      subscribeCandles(symbol, TF_15M);
     });
   });
 
@@ -970,10 +971,67 @@ async function connectWebSocket() {
           series.low[last] = Number(data.ohlc.low);
         }
 
-        // ---- 15m HTF + 1m entry ----
-        // Allow evaluation on either TF stream once both series are ready
+        // ---- 15m HTF + staged 1m entry ----
         const s15 = md.series[TF_15M];
         const s1 = md.series[TF_1M];
+
+        // --- Stage 1: 15m HTF ---
+        if (granularity === TF_15M) {
+          if (!s15 || s15.historyPending || s15.close.length < 30) return;
+
+          const htfTrend = oneMinuteTrend14_21(s15.close);
+          md.trendUpHtf = htfTrend === "up";
+          md.trendDownHtf = htfTrend === "down";
+          md.trendUp = md.trendUpHtf;
+          md.trendDown = md.trendDownHtf;
+          if (!md.trendUp && !md.trendDown) return;
+
+          const htfZone = anyOfLastFourBeyondEma21(
+            htfTrend,
+            s15.high,
+            s15.low,
+            s15.close,
+          );
+          if (!htfZone) return;
+
+          // Subscribe 1m only when 15m pullback zone is active
+          if (!md.sub1m) {
+            md.sub1m = true;
+            subscribeCandles(symbol, TF_1M);
+            sendMessage(
+              `📐 ${symbol} 15m HTF ${htfTrend.toUpperCase()} + EMA21 zone → subscribed 1m`,
+            );
+          }
+
+          // Opposite HTF trend → close open multipliers
+          const openPos15 = positions.filter(
+            (p) =>
+              p?.name === symbol &&
+              (p.type === "MULTUP" || p.type === "MULTDOWN"),
+          );
+          for (const position of openPos15) {
+            const contractId = position.contract_id;
+            const contractState = getContractState(contractId);
+            if (contractState?.state === "CLOSING") continue;
+            if (position.type === "MULTUP" && md.trendDownHtf) {
+              try {
+                closePosition(symbol, contractId, "Opposite 15m EMA14/21 trend");
+              } catch (error) {
+                sendMessage(String(error));
+              }
+            } else if (position.type === "MULTDOWN" && md.trendUpHtf) {
+              try {
+                closePosition(symbol, contractId, "Opposite 15m EMA14/21 trend");
+              } catch (error) {
+                sendMessage(String(error));
+              }
+            }
+          }
+          return;
+        }
+
+        // --- Stage 2: 1m entry (only after 15m subscribed us) ---
+        if (granularity !== TF_1M || !md.sub1m) return;
         if (
           !s15 ||
           !s1 ||
@@ -985,21 +1043,22 @@ async function connectWebSocket() {
           return;
         }
 
-        // HTF trend (EMA14/21 on 15m)
+        // Re-validate HTF still active
         const htfTrend = oneMinuteTrend14_21(s15.close);
         md.trendUpHtf = htfTrend === "up";
         md.trendDownHtf = htfTrend === "down";
+        md.trendUp = md.trendUpHtf;
+        md.trendDown = md.trendDownHtf;
         if (!md.trendUp && !md.trendDown) return;
 
-        // HTF: at least one of last four 15m bars beyond EMA21 (pullback into zone)
-        if (!anyOfLastFourBeyondEma21(htfTrend, s15.high, s15.low, s15.close)) {
+        if (
+          !anyOfLastFourBeyondEma21(htfTrend, s15.high, s15.low, s15.close)
+        ) {
           return;
         }
 
         // LTF trend must align with HTF
         const ltfTrend = oneMinuteTrend14_21(s1.close);
-        md.trendUpLtf = ltfTrend === "up";
-        md.trendDownLtf = ltfTrend === "down";
         if (ltfTrend !== htfTrend) return;
 
         const prev = s1.close.length - 2;
@@ -1008,11 +1067,11 @@ async function connectWebSocket() {
         // Pair A: crossed EMA21 + same colour as trend
         const crossed21 = crossedEma(s1.high, s1.low, prev, ema21_1m);
         const colorOk =
-          (md.trendUpLtf && bullish(s1.open, s1.close, prev)) ||
-          (md.trendDownLtf && bearish(s1.open, s1.close, prev));
+          (md.trendUp && bullish(s1.open, s1.close, prev)) ||
+          (md.trendDown && bearish(s1.open, s1.close, prev));
         const pairCrossColor = crossed21 && colorOk;
 
-        // Pair B: trendContinuation + at least 1 of 4 near EMA21
+        // Pair B: trendContinuation + any of last 4 beyond EMA21
         const contOk = !!trendContinuation(
           ltfTrend,
           s1.open,
@@ -1020,7 +1079,6 @@ async function connectWebSocket() {
           s1.high,
           s1.low,
         );
-
         const near21 = anyOfLastFourBeyondEma21(
           ltfTrend,
           s1.high,
@@ -1031,7 +1089,7 @@ async function connectWebSocket() {
 
         if (!pairCrossColor && !pairContNear) return;
 
-        // Exit open positions if trend flipped against them
+        // Opposite HTF trend close
         const openPos = positions.filter(
           (p) =>
             p?.name === symbol &&
@@ -1041,13 +1099,13 @@ async function connectWebSocket() {
           const contractId = position.contract_id;
           const contractState = getContractState(contractId);
           if (contractState?.state === "CLOSING") continue;
-          if (position.type === "MULTUP" && md.trendDownHtf) {
+          if (position.type === "MULTUP" && md.trendDown) {
             try {
               closePosition(symbol, contractId, "Opposite 15m EMA14/21 trend");
             } catch (error) {
               sendMessage(String(error));
             }
-          } else if (position.type === "MULTDOWN" && md.trendUpHtf) {
+          } else if (position.type === "MULTDOWN" && md.trendUp) {
             try {
               closePosition(symbol, contractId, "Opposite 15m EMA14/21 trend");
             } catch (error) {
@@ -1075,7 +1133,7 @@ async function connectWebSocket() {
 
         if (md.canAlert && alertSymbols.includes(symbol)) {
           sendMessage(
-            `${md.trendUp ? "Bullish" : "Bearish"} 15m HTF + 1m setup (near EMA14) on ${symbol}`,
+            `${md.trendUp ? "Bullish" : "Bearish"} 15m HTF + 1m setup (${pairCrossColor ? "cross+color" : "cont+near21"}) on ${symbol}`,
           );
           md.canAlert = false;
         }
@@ -1484,8 +1542,10 @@ async function connectWebSocket() {
 
                 send({ contracts_for: symbol });
                 // Always resubscribe 4h; only resubscribe lower TFs if already staged
-                for (const tf of ALL_TFS) {
-                  subscribeCandles(symbol, tf);
+                subscribeCandles(symbol, TF_15M);
+                await new Promise((r) => setTimeout(r, 300));
+                if (marketData[symbol]?.sub1m) {
+                  subscribeCandles(symbol, TF_1M);
                   await new Promise((r) => setTimeout(r, 300));
                 }
               }
