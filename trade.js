@@ -13,7 +13,7 @@ import {
   crossedEma,
   bullish,
   bearish,
-  lastFourNearEma,
+  anyOfLastFourBeyondEma21,
 } from "./util.js";
 
 dotenv.config();
@@ -50,15 +50,16 @@ let authorized = false;
 let portfolioSynced = false;
 let lastBalance = null;
 
-// Strategy: 1-minute only — normal candles for everything
-// Trend: EMA14 vs EMA21 on last closed bar
-// Setup: last closed candle crossed EMA21 and is same colour as trend or trendContinuation and last four candles near EMA21
+// Strategy: 15m HTF bias → 1m entry (normal candles)
+// HTF (15m): EMA14 vs EMA21; at least one of last 4 bars beyond EMA21 (pullback)
+// LTF (1m): same trend; either (cross EMA21 + colour) OR (continuation + near EMA21)
 // portion = stake divisor for SL; rr = TP multiple of SL
+const TF_15M = 900;
 const TF_1M = 60;
-const PAIR_ID = "m1";
+const PAIR_ID = "15m_1m";
 const PORTION = 4;
 const RR = 3;
-const ALL_TFS = [TF_1M];
+const ALL_TFS = [TF_15M, TF_1M];
 const HISTORY_RESYNC_MS = 15 * 60 * 1000;
 const subscribedContracts = new Set();
 const contractStates = new Map();
@@ -969,31 +970,63 @@ async function connectWebSocket() {
           series.low[last] = Number(data.ohlc.low);
         }
 
-        // ---- 1-minute strategy: EMA14/21 trend, EMA21 cross + continuation, 50% entry ----
-        if (granularity !== TF_1M) return;
+        // ---- 15m HTF + 1m entry ----
+        // Allow evaluation on either TF stream once both series are ready
+        const s15 = md.series[TF_15M];
+        const s1 = md.series[TF_1M];
+        if (
+          !s15 ||
+          !s1 ||
+          s15.historyPending ||
+          s1.historyPending ||
+          s15.close.length < 30 ||
+          s1.close.length < 55
+        ) {
+          return;
+        }
 
-        const s = md.series[TF_1M];
-        if (!s || s.historyPending || s.close.length < 55) return;
-
-        const trend = oneMinuteTrend14_21(s.close);
-        md.trendUp = trend === "up";
-        md.trendDown = trend === "down";
+        // HTF trend (EMA14/21 on 15m)
+        const htfTrend = oneMinuteTrend14_21(s15.close);
+        md.trendUpHtf = htfTrend === "up";
+        md.trendDownHtf = htfTrend === "down";
         if (!md.trendUp && !md.trendDown) return;
 
-        const prev = s.close.length - 2;
-        const ema21 = calculateEMA(s.close, 21);
+        // HTF: at least one of last four 15m bars beyond EMA21 (pullback into zone)
+        if (!anyOfLastFourBeyondEma21(htfTrend, s15.high, s15.low, s15.close)) {
+          return;
+        }
 
-        // Last closed candle crossed EMA21 and matches trend colour
-        const crossed21 = crossedEma(s.high, s.low, prev, ema21);
+        // LTF trend must align with HTF
+        const ltfTrend = oneMinuteTrend14_21(s1.close);
+        md.trendUpLtf = ltfTrend === "up";
+        md.trendDownLtf = ltfTrend === "down";
+        if (ltfTrend !== htfTrend) return;
+
+        const prev = s1.close.length - 2;
+        const ema21_1m = calculateEMA(s1.close, 21);
+
+        // Pair A: crossed EMA21 + same colour as trend
+        const crossed21 = crossedEma(s1.high, s1.low, prev, ema21_1m);
         const colorOk =
-          (md.trendUp && bullish(s.open, s.close, prev)) ||
-          (md.trendDown && bearish(s.open, s.close, prev));
-
-        //Last four candles near EMA21 and trend continues
-        const contOk = trendContinuation(trend, s.open, s.close, s.high, s.low);
-        const near21 = lastFourNearEma(trend, s.high, s.low, s.close, 21);
-
+          (md.trendUpLtf && bullish(s1.open, s1.close, prev)) ||
+          (md.trendDownLtf && bearish(s1.open, s1.close, prev));
         const pairCrossColor = crossed21 && colorOk;
+
+        // Pair B: trendContinuation + at least 1 of 4 near EMA21
+        const contOk = !!trendContinuation(
+          ltfTrend,
+          s1.open,
+          s1.close,
+          s1.high,
+          s1.low,
+        );
+
+        const near21 = anyOfLastFourBeyondEma21(
+          ltfTrend,
+          s1.high,
+          s1.low,
+          s1.close,
+        );
         const pairContNear = contOk && near21;
 
         if (!pairCrossColor && !pairContNear) return;
@@ -1008,15 +1041,15 @@ async function connectWebSocket() {
           const contractId = position.contract_id;
           const contractState = getContractState(contractId);
           if (contractState?.state === "CLOSING") continue;
-          if (position.type === "MULTUP" && md.trendDown) {
+          if (position.type === "MULTUP" && md.trendDownHtf) {
             try {
-              closePosition(symbol, contractId, "Opposite 1m EMA14/21 trend");
+              closePosition(symbol, contractId, "Opposite 15m EMA14/21 trend");
             } catch (error) {
               sendMessage(String(error));
             }
-          } else if (position.type === "MULTDOWN" && md.trendUp) {
+          } else if (position.type === "MULTDOWN" && md.trendUpHtf) {
             try {
-              closePosition(symbol, contractId, "Opposite 1m EMA14/21 trend");
+              closePosition(symbol, contractId, "Opposite 15m EMA14/21 trend");
             } catch (error) {
               sendMessage(String(error));
             }
@@ -1042,7 +1075,7 @@ async function connectWebSocket() {
 
         if (md.canAlert && alertSymbols.includes(symbol)) {
           sendMessage(
-            `${md.trendUp ? "Bullish" : "Bearish"} 1m EMA14/21 + EMA21 cross/color + continuation + 50% pullback on ${symbol}`,
+            `${md.trendUp ? "Bullish" : "Bearish"} 15m HTF + 1m setup (near EMA14) on ${symbol}`,
           );
           md.canAlert = false;
         }
@@ -1225,28 +1258,13 @@ async function connectWebSocket() {
             return;
           }
 
-          if (pip >= risk / 2 && position.stoploss === 0) {
+          if (pip >= risk * 2 && position.stoploss === 0) {
             position.stoploss = Math.abs(commission);
 
             await update(position.stoploss, id, symbol);
           }
 
-          if (pip >= risk * 1 && position.stoploss === Math.abs(commission)) {
-            position.stoploss = Math.abs(lossAmount / 2);
-
-            await update(position.stoploss, id, symbol);
-          }
-
-          if (
-            profit > lossAmount &&
-            position.stoploss === Math.abs(lossAmount / 2)
-          ) {
-            position.stoploss = Math.abs(lossAmount);
-
-            await update(position.stoploss, id, symbol);
-          }
-
-          if (pip >= risk * 3 && position.stoploss === Math.abs(lossAmount)) {
+          if (pip >= risk * 3 && position.stoploss === Math.abs(commission)) {
             position.stoploss = Math.abs(lossAmount * 2);
 
             await update(position.stoploss, id, symbol);

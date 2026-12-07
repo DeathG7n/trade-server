@@ -495,35 +495,26 @@ export function calculateEMA(prices, period) {
   return out;
 }
 
+
 /**
- * Last four bars (including forming = len-1) interact with EMA(period).
- * emaClose = closes used for EMA (normal candles).
- * up:   touched EMA (high>=ema>=low) OR low <= EMA
- * down: touched EMA OR high >= EMA
- * All four bars must satisfy.
+ * At least one of the last four bars (incl. forming) trades beyond EMA21
+ * in the pullback sense of the trend:
+ * up   → low <= EMA21
+ * down → high >= EMA21
  */
-export function lastFourNearEma(trend, high, low, emaClose, period = 21) {
+export function anyOfLastFourBeyondEma21(trend, high, low, emaClose) {
   const len = high.length;
   if (len < 4 || emaClose.length !== len) return false;
-  const ema = calculateEMA(emaClose, period);
+  const ema21 = calculateEMA(emaClose, 21);
   for (let i = len - 4; i < len; i++) {
-    const touched = high[i] >= ema[i] && ema[i] >= low[i];
-    if (trend === "up") {
-      if (!(touched || low[i] <= ema[i])) return false;
-    } else if (trend === "down") {
-      if (!(touched || high[i] >= ema[i])) return false;
-    } else {
-      return false;
-    }
+    if (trend === "up" && low[i] <= ema21[i]) return true;
+    if (trend === "down" && high[i] >= ema21[i]) return true;
   }
-  return true;
+  return false;
 }
 
 
-/**
- * 1m trend from EMA21 vs EMA50 on last closed bar.
- * Returns "up" | "down" | "none".
- */
+
 export function oneMinuteTrend21_50(close) {
   const len = close.length;
   const prev = len - 2;
