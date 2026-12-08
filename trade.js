@@ -51,16 +51,17 @@ let portfolioSynced = false;
 let lastBalance = null;
 
 // Strategy: 15m HTF bias → 1m entry (normal candles)
-// Subscribe 15m first; subscribe 1m only when HTF anyOfLastFourBeyondEma21 is true
+// Both 15m and 1m subscribed upfront for every symbol
 // HTF (15m): EMA14 vs EMA21; at least one of last 4 bars beyond EMA21 (pullback)
-// LTF (1m): same trend; either (cross EMA21 + colour) OR (continuation + near EMA21)
+// LTF (1m): EMA50 vs EMA100 (must match HTF direction);
+//           either (cross EMA100 + colour) OR (continuation + near EMA100)
 // portion = stake divisor for SL; rr = TP multiple of SL
 const TF_15M = 900;
 const TF_1M = 60;
 const PAIR_ID = "15m_1m";
 const PORTION = 4;
 const RR = 3;
-const ALL_TFS = [TF_15M, TF_1M]; // series buckets; live subscribe is staged
+const ALL_TFS = [TF_15M, TF_1M];
 const HISTORY_RESYNC_MS = 15 * 60 * 1000;
 const subscribedContracts = new Set();
 const contractStates = new Map();
@@ -178,7 +179,6 @@ symbols.forEach((symbol) => {
   marketData[symbol] = {
     series,
     multiplier_range: [],
-    sub1m: false, // set true only after 15m pullback zone qualifies
     trendUp: false,
     trendDown: false,
     trendUpHtf: false,
@@ -665,8 +665,10 @@ async function connectWebSocket() {
       send({
         contracts_for: symbol,
       });
-      // Stage 1: 15m only (1m subscribed later when HTF zone qualifies)
-      subscribeCandles(symbol, TF_15M);
+      // Subscribe all strategy timeframes upfront
+      for (const tf of ALL_TFS) {
+        subscribeCandles(symbol, tf);
+      }
     });
   });
 
@@ -995,15 +997,6 @@ async function connectWebSocket() {
           );
           if (!htfZone) return;
 
-          // Subscribe 1m only when 15m pullback zone is active
-          if (!md.sub1m) {
-            md.sub1m = true;
-            subscribeCandles(symbol, TF_1M);
-            sendMessage(
-              `📐 ${symbol} 15m HTF ${htfTrend.toUpperCase()} + EMA21 zone → subscribed 1m`,
-            );
-          }
-
           // Opposite HTF trend → close open multipliers
           const openPos15 = positions.filter(
             (p) =>
@@ -1031,15 +1024,15 @@ async function connectWebSocket() {
           return;
         }
 
-        // --- Stage 2: 1m entry (only after 15m subscribed us) ---
-        if (granularity !== TF_1M || !md.sub1m) return;
+        // --- Stage 2: 1m entry (15m + 1m always subscribed) ---
+        if (granularity !== TF_1M) return;
         if (
           !s15 ||
           !s1 ||
           s15.historyPending ||
           s1.historyPending ||
           s15.close.length < 30 ||
-          s1.close.length < 55
+          s1.close.length < 105
         ) {
           return;
         }
@@ -1058,21 +1051,21 @@ async function connectWebSocket() {
           return;
         }
 
-        // LTF trend must align with HTF
-        const ltfTrend = getTrend(s1.close, 21, 50);
+        // LTF trend (EMA50 vs EMA100) must align with HTF
+        const ltfTrend = getTrend(s1.close, 50, 100);
         if (ltfTrend !== htfTrend) return;
 
         const prev = s1.close.length - 2;
-        const ema50_1m = calculateEMA(s1.close, 50);
+        const ema100_1m = calculateEMA(s1.close, 100);
 
-        // Pair A: crossed EMA50 + same colour as trend
-        const crossed50 = crossedEma(s1.high, s1.low, prev, ema50_1m);
+        // Pair A: crossed EMA100 + same colour as trend
+        const crossed100 = crossedEma(s1.high, s1.low, prev, ema100_1m);
         const colorOk =
           (md.trendUp && bullish(s1.open, s1.close, prev)) ||
           (md.trendDown && bearish(s1.open, s1.close, prev));
-        const pairCrossColor = crossed50 && colorOk;
+        const pairCrossColor = crossed100 && colorOk;
 
-        // Pair B: trendContinuation + any of last 4 beyond EMA21
+        // Pair B: trendContinuation + any of last 4 beyond EMA100
         const contOk = !!trendContinuation(
           ltfTrend,
           s1.open,
@@ -1080,14 +1073,14 @@ async function connectWebSocket() {
           s1.high,
           s1.low,
         );
-        const near50 = anyOfLastFourBeyondEma(
+        const near100 = anyOfLastFourBeyondEma(
           ltfTrend,
           s1.high,
           s1.low,
           s1.close,
-          50
+          100,
         );
-        const pairContNear = contOk && near50;
+        const pairContNear = contOk && near100;
 
         if (!pairCrossColor && !pairContNear) return;
 
@@ -1135,7 +1128,7 @@ async function connectWebSocket() {
 
         if (md.canAlert && alertSymbols.includes(symbol)) {
           sendMessage(
-            `${md.trendUp ? "Bullish" : "Bearish"} 15m HTF + 1m setup (${pairCrossColor ? "cross+color" : "cont+near50"}) on ${symbol}`,
+            `${md.trendUp ? "Bullish" : "Bearish"} 15m HTF + 1m EMA50/100 setup (${pairCrossColor ? "cross+color" : "cont+near100"}) on ${symbol}`,
           );
           md.canAlert = false;
         }
@@ -1544,10 +1537,8 @@ async function connectWebSocket() {
 
                 send({ contracts_for: symbol });
                 // Always resubscribe 4h; only resubscribe lower TFs if already staged
-                subscribeCandles(symbol, TF_15M);
-                await new Promise((r) => setTimeout(r, 300));
-                if (marketData[symbol]?.sub1m) {
-                  subscribeCandles(symbol, TF_1M);
+                for (const tf of ALL_TFS) {
+                  subscribeCandles(symbol, tf);
                   await new Promise((r) => setTimeout(r, 300));
                 }
               }
