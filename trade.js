@@ -10,10 +10,7 @@ import {
   trendContinuation,
   calculateEMA,
   getTrend,
-  crossedEma,
-  bullish,
-  bearish,
-  anyOfLastFourBeyondEma,
+  recentEmaCross,
 } from "./util.js";
 
 dotenv.config();
@@ -50,17 +47,22 @@ let authorized = false;
 let portfolioSynced = false;
 let lastBalance = null;
 
-// Strategy: 15m HTF bias → 1m entry (normal candles)
+// Strategy: 15m HTF (EMA2/5) → 1m entry (normal candles)
 // Both 15m and 1m subscribed upfront for every symbol
-// HTF (15m): EMA14 vs EMA21; at least one of last 4 bars beyond EMA21 (pullback)
-// LTF (1m): EMA50 vs EMA100 (must match HTF direction);
-//           either (cross EMA100 + colour) OR (continuation + near EMA100)
+// HTF (15m):
+//   - Trend: EMA2 vs EMA5
+//   - Recent EMA2/5 cross within last 5 bars (aligned with trend)
+//   - Forming 15m candle on other side of EMA5 (up: low<=EMA5, down: high>=EMA5)
+// LTF (1m):
+//   - trendContinuation in HTF direction
+//   - Any of last 4 ×1m bars entirely on trend side of 15m EMA5
+//     up: 1m high < 15m EMA5 | down: 1m low > 15m EMA5
 // portion = stake divisor for SL; rr = TP multiple of SL
 const TF_15M = 900;
 const TF_1M = 60;
 const PAIR_ID = "15m_1m";
 const PORTION = 4;
-const RR = 3;
+const RR = 4;
 const ALL_TFS = [TF_15M, TF_1M];
 const HISTORY_RESYNC_MS = 15 * 60 * 1000;
 const subscribedContracts = new Set();
@@ -314,7 +316,7 @@ async function getMultiProposal(
   multiplier,
   portion,
   pairId,
-  rr = 3,
+  rr = 4,
 ) {
   const stopLoss = stake / portion;
   const takeProfit = stopLoss * rr;
@@ -973,29 +975,34 @@ async function connectWebSocket() {
           series.low[last] = Number(data.ohlc.low);
         }
 
-        // ---- 15m HTF + staged 1m entry ----
+        // ---- 15m HTF (EMA2/5) + 1m entry ----
         const s15 = md.series[TF_15M];
         const s1 = md.series[TF_1M];
 
-        // --- Stage 1: 15m HTF ---
+        // --- Stage 1: 15m HTF (trend, recent cross, forming vs EMA5) ---
         if (granularity === TF_15M) {
-          if (!s15 || s15.historyPending || s15.close.length < 30) return;
+          if (!s15 || s15.historyPending || s15.close.length < 10) return;
 
-          const htfTrend = getTrend(s15.close, 14, 21);
+          const htfTrend = getTrend(s15.close, 2, 5);
           md.trendUpHtf = htfTrend === "up";
           md.trendDownHtf = htfTrend === "down";
           md.trendUp = md.trendUpHtf;
           md.trendDown = md.trendDownHtf;
           if (!md.trendUp && !md.trendDown) return;
 
-          const htfZone = anyOfLastFourBeyondEma(
-            htfTrend,
-            s15.high,
-            s15.low,
-            s15.close,
-            21
-          );
-          if (!htfZone) return;
+          // Recent EMA2/5 cross within last 5 bars, aligned with trend
+          const ema2 = calculateEMA(s15.close, 2);
+          const ema5 = calculateEMA(s15.close, 5);
+          const cross = recentEmaCross(ema2, ema5, 5);
+          if (md.trendUp && cross !== "bullish") return;
+          if (md.trendDown && cross !== "bearish") return;
+
+          // Forming 15m candle on the other side of EMA5 (pullback)
+          const forming = s15.close.length - 1;
+          const formingPullback =
+            (md.trendUp && s15.low[forming] <= ema5[forming]) ||
+            (md.trendDown && s15.high[forming] >= ema5[forming]);
+          if (!formingPullback) return;
 
           // Opposite HTF trend → close open multipliers
           const openPos15 = positions.filter(
@@ -1009,13 +1016,13 @@ async function connectWebSocket() {
             if (contractState?.state === "CLOSING") continue;
             if (position.type === "MULTUP" && md.trendDownHtf) {
               try {
-                closePosition(symbol, contractId, "Opposite 15m EMA14/21 trend");
+                closePosition(symbol, contractId, "Opposite 15m EMA2/5 trend");
               } catch (error) {
                 sendMessage(String(error));
               }
             } else if (position.type === "MULTDOWN" && md.trendUpHtf) {
               try {
-                closePosition(symbol, contractId, "Opposite 15m EMA14/21 trend");
+                closePosition(symbol, contractId, "Opposite 15m EMA2/5 trend");
               } catch (error) {
                 sendMessage(String(error));
               }
@@ -1024,65 +1031,60 @@ async function connectWebSocket() {
           return;
         }
 
-        // --- Stage 2: 1m entry (15m + 1m always subscribed) ---
+        // --- Stage 2: 1m entry when HTF conditions hold ---
         if (granularity !== TF_1M) return;
         if (
           !s15 ||
           !s1 ||
           s15.historyPending ||
           s1.historyPending ||
-          s15.close.length < 30 ||
-          s1.close.length < 105
+          s15.close.length < 10 ||
+          s1.close.length < 10
         ) {
           return;
         }
 
-        // Re-validate HTF still active
-        const htfTrend = getTrend(s15.close, 14, 21);
+        // Re-validate HTF
+        const htfTrend = getTrend(s15.close, 2, 5);
         md.trendUpHtf = htfTrend === "up";
         md.trendDownHtf = htfTrend === "down";
         md.trendUp = md.trendUpHtf;
         md.trendDown = md.trendDownHtf;
         if (!md.trendUp && !md.trendDown) return;
 
-        if (
-          !anyOfLastFourBeyondEma(htfTrend, s15.high, s15.low, s15.close, 21)
-        ) {
+        const ema2 = calculateEMA(s15.close, 2);
+        const ema5_15 = calculateEMA(s15.close, 5);
+        const cross = recentEmaCross(ema2, ema5_15, 5);
+        if (md.trendUp && cross !== "bullish") return;
+        if (md.trendDown && cross !== "bearish") return;
+
+        const forming15 = s15.close.length - 1;
+        const formingPullback =
+          (md.trendUp && s15.low[forming15] <= ema5_15[forming15]) ||
+          (md.trendDown && s15.high[forming15] >= ema5_15[forming15]);
+        if (!formingPullback) return;
+
+        // 1m: trendContinuation in HTF direction
+        if (!trendContinuation(htfTrend, s1.open, s1.close, s1.high, s1.low)) {
           return;
         }
 
-        // LTF trend (EMA50 vs EMA100) must align with HTF
-        const ltfTrend = getTrend(s1.close, 50, 100);
-        if (ltfTrend !== htfTrend) return;
-
-        const prev = s1.close.length - 2;
-        const ema100_1m = calculateEMA(s1.close, 100);
-
-        // Pair A: crossed EMA100 + same colour as trend
-        const crossed100 = crossedEma(s1.high, s1.low, prev, ema100_1m);
-        const colorOk =
-          (md.trendUp && bullish(s1.open, s1.close, prev)) ||
-          (md.trendDown && bearish(s1.open, s1.close, prev));
-        const pairCrossColor = crossed100 && colorOk;
-
-        // Pair B: trendContinuation + any of last 4 beyond EMA100
-        const contOk = !!trendContinuation(
-          ltfTrend,
-          s1.open,
-          s1.close,
-          s1.high,
-          s1.low,
-        );
-        const near100 = anyOfLastFourBeyondEma(
-          ltfTrend,
-          s1.high,
-          s1.low,
-          s1.close,
-          100,
-        );
-        const pairContNear = contOk && near100;
-
-        if (!pairCrossColor && !pairContNear) return;
+        // Any of last four 1m bars on trend side of current 15m EMA5
+        // up: high < 15m EMA5 | down: low > 15m EMA5
+        const htfEma5 = ema5_15[forming15];
+        let sideOfHtfEma5 = false;
+        const startIdx = Math.max(0, s1.close.length - 4);
+        for (let i = startIdx; i < s1.close.length; i++) {
+          if (md.trendUp && s1.high[i] <= htfEma5) {
+            sideOfHtfEma5 = true;
+            break;
+          }
+          if (md.trendDown && s1.low[i] >= htfEma5) {
+            sideOfHtfEma5 = true;
+            break;
+          }
+        }
+        if (!sideOfHtfEma5) return;
 
         // Opposite HTF trend close
         const openPos = positions.filter(
@@ -1096,13 +1098,13 @@ async function connectWebSocket() {
           if (contractState?.state === "CLOSING") continue;
           if (position.type === "MULTUP" && md.trendDown) {
             try {
-              closePosition(symbol, contractId, "Opposite 15m EMA14/21 trend");
+              closePosition(symbol, contractId, "Opposite 15m EMA2/5 trend");
             } catch (error) {
               sendMessage(String(error));
             }
           } else if (position.type === "MULTDOWN" && md.trendUp) {
             try {
-              closePosition(symbol, contractId, "Opposite 15m EMA14/21 trend");
+              closePosition(symbol, contractId, "Opposite 15m EMA2/5 trend");
             } catch (error) {
               sendMessage(String(error));
             }
@@ -1128,7 +1130,7 @@ async function connectWebSocket() {
 
         if (md.canAlert && alertSymbols.includes(symbol)) {
           sendMessage(
-            `${md.trendUp ? "Bullish" : "Bearish"} 15m HTF + 1m EMA50/100 setup (${pairCrossColor ? "cross+color" : "cont+near100"}) on ${symbol}`,
+            `${md.trendUp ? "Bullish" : "Bearish"} 15m EMA2/5 + 1m continuation @ HTF EMA5 on ${symbol}`,
           );
           md.canAlert = false;
         }
