@@ -11,6 +11,8 @@ import {
   calculateEMA,
   getTrend,
   recentEmaCross,
+  anyOfLastFourBeyondPrice,
+  calculateHeikinAshi,
 } from "./util.js";
 
 dotenv.config();
@@ -1064,27 +1066,23 @@ async function connectWebSocket() {
           (md.trendDown && s15.high[forming15] >= ema5_15[forming15]);
         if (!formingPullback) return;
 
-        // 1m: trendContinuation in HTF direction
-        if (!trendContinuation(htfTrend, s1.open, s1.close, s1.high, s1.low)) {
+        // 1m: trendContinuation with heiken ashi candles in HTF direction
+        const ha = calculateHeikinAshi(s1.open, s1.high, s1.low, s1.close);
+        if (!trendContinuation(htfTrend, ha.open, ha.close, ha.high, ha.low)) {
           return;
         }
 
         // Any of last four 1m bars on trend side of current 15m EMA5
         // up: high < 15m EMA5 | down: low > 15m EMA5
         const htfEma5 = ema5_15[forming15];
-        let sideOfHtfEma5 = false;
-        const startIdx = Math.max(0, s1.close.length - 4);
-        for (let i = startIdx; i < s1.close.length; i++) {
-          if (md.trendUp && s1.high[i] <= htfEma5) {
-            sideOfHtfEma5 = true;
-            break;
-          }
-          if (md.trendDown && s1.low[i] >= htfEma5) {
-            sideOfHtfEma5 = true;
-            break;
-          }
-        }
-        if (!sideOfHtfEma5) return;
+        const beyondPrice = anyOfLastFourBeyondPrice(
+          htfTrend,
+          s1.high,
+          s1.low,
+          s1.close,
+          htfEma5,
+        );
+        if (!beyondPrice) return;
 
         // Opposite HTF trend close
         const openPos = positions.filter(
