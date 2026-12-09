@@ -10,9 +10,7 @@ import {
   trendContinuation,
   calculateEMA,
   getTrend,
-  recentEmaCross,
   anyOfLastFourBeyondPrice,
-  calculateHeikinAshi,
 } from "./util.js";
 
 dotenv.config();
@@ -49,31 +47,50 @@ let authorized = false;
 let portfolioSynced = false;
 let lastBalance = null;
 
-// Strategy: 15m HTF (EMA2/5) → 1m entry (normal candles)
-// Both 15m and 1m subscribed upfront for every symbol
-// HTF (15m):
-//   - Trend: EMA2 vs EMA5
-//   - Recent EMA2/5 cross within last 5 bars (aligned with trend)
-//   - Forming 15m candle on other side of EMA5 (up: low<=EMA5, down: high>=EMA5)
-// LTF (1m):
-//   - trendContinuation in HTF direction
-//   - Any of last 4 ×1m bars entirely on trend side of 15m EMA5
-//     up: 1m high < 15m EMA5 | down: 1m low > 15m EMA5
-// portion = stake divisor for SL; rr = TP multiple of SL
-const TF_15M = 900;
-const TF_1M = 60;
-const PAIR_ID = "15m_1m";
-const PORTION = 4;
-const RR = 4;
-const ALL_TFS = [TF_15M, TF_1M];
+// Strategy: dual independent TF pairs (normal candles)
+// Pair A: 15m → 1m | portion 4
+// Pair B: 1h  → 5m | portion 2
+// Shared rules per pair (EMA9 / EMA14) — no recent EMA cross:
+//   HTF trend: EMA9 vs EMA14
+//   HTF forming bar on other side of EMA14 (up: low<=EMA14, down: high>=EMA14)
+//   LTF: trendContinuation in HTF direction
+//   LTF: any of last 4 bars on trend side of HTF EMA14
+//        up: high <= HTF EMA14 | down: low >= HTF EMA14
+// Max 1 open trade per (symbol, pairId). Pairs trade independently.
+// rr = TP multiple of SL
+const PAIRS = [
+  {
+    id: "15m_1m",
+    htf: 900,
+    ltf: 60,
+    emaFast: 9,
+    emaSlow: 14,
+    portion: 4,
+    rr: 8,
+  },
+  {
+    id: "1h_5m",
+    htf: 3600,
+    ltf: 300,
+    emaFast: 9,
+    emaSlow: 14,
+    portion: 2,
+    rr: 8,
+  },
+];
+const ALL_TFS = [...new Set(PAIRS.flatMap((p) => [p.htf, p.ltf]))];
 const HISTORY_RESYNC_MS = 15 * 60 * 1000;
 const subscribedContracts = new Set();
 const contractStates = new Map();
-const pendingTrades = new Map(); // key: `${symbol}::${PAIR_ID}`
+const pendingTrades = new Map(); // key: `${symbol}::${pairId}`
 
-function pairKey(symbol, pairId = PAIR_ID) {
+function pairKey(symbol, pairId) {
   return `${symbol}::${pairId}`;
 }
+
+// function getPairById(pairId) {
+//   return PAIRS.find((p) => p.id === pairId) || null;
+// }
 
 function emptySeries() {
   return {
@@ -105,18 +122,18 @@ const symbols = [
   // "stpRNG3",
   // "stpRNG4",
   // "stpRNG5",
-  "1HZ10V",
-  "R_10",
-  "1HZ15V",
-  "1HZ25V",
-  "R_25",
-  "1HZ30V",
-  "1HZ50V",
-  "R_50",
-  "1HZ75V",
-  "R_75",
-  "1HZ90V",
-  "1HZ100V",
+  // "1HZ10V",
+  // "R_10",
+  // "1HZ15V",
+  // "1HZ25V",
+  // "R_25",
+  // "1HZ30V",
+  // "1HZ50V",
+  // "R_50",
+  // "1HZ75V",
+  // "R_75",
+  // "1HZ90V",
+  // "1HZ100V",
   "R_100",
   // "JD10",
   // "JD25",
@@ -183,14 +200,8 @@ symbols.forEach((symbol) => {
   marketData[symbol] = {
     series,
     multiplier_range: [],
-    trendUp: false,
-    trendDown: false,
-    trendUpHtf: false,
-    trendDownHtf: false,
-    tradeState: "IDLE",
-    pendingProposalId: null,
+    pairStates: Object.fromEntries(PAIRS.map((p) => [p.id, "IDLE"])),
     canAlert: true,
-    entryCandle: 0,
   };
 });
 
@@ -264,50 +275,55 @@ function deleteContractState(contractId) {
 
 function setPairPending(symbol, pairId, state, proposalId = null) {
   const md = marketData[symbol];
-  if (!md) return;
-  md.tradeState = state;
-  md.pendingProposalId = proposalId;
-  pendingTrades.set(pairKey(symbol, pairId || PAIR_ID), {
+  if (!md || !pairId) return;
+  if (!md.pairStates) md.pairStates = {};
+  md.pairStates[pairId] = state;
+  pendingTrades.set(pairKey(symbol, pairId), {
     symbol,
-    pairId: pairId || PAIR_ID,
+    pairId,
     state,
     proposalId,
     updatedAt: Date.now(),
   });
-  console.log(`🔄 ${symbol} state -> ${state}`);
+  console.log(`🔄 ${symbol} [${pairId}] state -> ${state}`);
 }
 
 function clearPairPending(symbol, pairId) {
   const md = marketData[symbol];
-  if (!md) return;
-  md.tradeState = "IDLE";
-  md.pendingProposalId = null;
-  pendingTrades.delete(pairKey(symbol, pairId || PAIR_ID));
-  console.log(`🔄 ${symbol} state -> IDLE`);
+  if (!md || !pairId) return;
+  if (!md.pairStates) md.pairStates = {};
+  md.pairStates[pairId] = "IDLE";
+  pendingTrades.delete(pairKey(symbol, pairId));
+  console.log(`🔄 ${symbol} [${pairId}] state -> IDLE`);
+}
+
+function isPairPending(symbol, pairId) {
+  const meta = pendingTrades.get(pairKey(symbol, pairId));
+  return (
+    !!meta &&
+    (meta.state === "PROPOSAL_PENDING" || meta.state === "BUY_PENDING")
+  );
 }
 
 function findPairPendingProposal(symbol) {
-  const md = marketData[symbol];
-  if (!md) return null;
-  if (md.tradeState === "PROPOSAL_PENDING" || md.tradeState === "BUY_PENDING") {
-    return { pairId: PAIR_ID, pair: md };
+  for (const meta of pendingTrades.values()) {
+    if (
+      meta.symbol === symbol &&
+      (meta.state === "PROPOSAL_PENDING" || meta.state === "BUY_PENDING")
+    ) {
+      return meta;
+    }
   }
   return null;
 }
 
-// function hasOpenForPair(symbol, pairId) {
-//   return positions.some(
-//     (p) =>
-//       p?.name === symbol &&
-//       p?.pairId === pairId &&
-//       (p.type === "MULTUP" || p.type === "MULTDOWN"),
-//   );
-// }
-
-/** One trade per symbol max (any pair / multiplier) */
-function hasOpenForSymbol(symbol) {
+/** Max one open multiplier per (symbol, pairId) */
+function hasOpenForPair(symbol, pairId) {
   return positions.some(
-    (p) => p?.name === symbol && (p.type === "MULTUP" || p.type === "MULTDOWN"),
+    (p) =>
+      p?.name === symbol &&
+      p?.pairId === pairId &&
+      (p.type === "MULTUP" || p.type === "MULTDOWN"),
   );
 }
 
@@ -318,7 +334,7 @@ async function getMultiProposal(
   multiplier,
   portion,
   pairId,
-  rr = 4,
+  rr,
 ) {
   const stopLoss = stake / portion;
   const takeProfit = stopLoss * rr;
@@ -837,12 +853,13 @@ async function connectWebSocket() {
             });
           }
 
-          // Attach pairId if this symbol was BUY_PENDING
+          // Attach pairId if this symbol/pair was BUY_PENDING
           const md = marketData[symbol];
-          if (md && md.tradeState === "BUY_PENDING") {
+          const pending = findPairPendingProposal(symbol);
+          if (md && pending) {
             const pos = positions.find((p) => p.contract_id === contractId);
-            if (pos && !pos.pairId) pos.pairId = PAIR_ID;
-            clearPairPending(symbol, PAIR_ID);
+            if (pos && !pos.pairId) pos.pairId = pending.pairId;
+            clearPairPending(symbol, pending.pairId);
           }
 
           if (!subscribedContracts.has(contractId)) {
@@ -938,7 +955,8 @@ async function connectWebSocket() {
 
         if (isNewCandle) {
           series.openTime = data.ohlc.open_time;
-          if (granularity === TF_1M && md) md.canAlert = true;
+          if (md && PAIRS.some((p) => p.ltf === granularity))
+            md.canAlert = true;
           series.close.push(Number(data.ohlc.close));
           series.open.push(Number(data.ohlc.open));
           series.high.push(Number(data.ohlc.high));
@@ -977,194 +995,125 @@ async function connectWebSocket() {
           series.low[last] = Number(data.ohlc.low);
         }
 
-        // ---- 15m HTF (EMA2/5) + 1m entry ----
-        const s15 = md.series[TF_15M];
-        const s1 = md.series[TF_1M];
+        // ---- Dual-pair strategy evaluation ----
+        for (const pair of PAIRS) {
+          if (granularity !== pair.htf && granularity !== pair.ltf) continue;
 
-        // --- Stage 1: 15m HTF (trend, recent cross, forming vs EMA5) ---
-        if (granularity === TF_15M) {
-          if (!s15 || s15.historyPending || s15.close.length < 10) return;
+          const sH = md.series[pair.htf];
+          const sL = md.series[pair.ltf];
+          if (
+            !sH ||
+            !sL ||
+            sH.historyPending ||
+            sL.historyPending ||
+            sH.close.length < pair.emaSlow + 5 ||
+            sL.close.length < 10
+          ) {
+            continue;
+          }
 
-          const htfTrend = getTrend(s15.close, 2, 5);
-          md.trendUpHtf = htfTrend === "up";
-          md.trendDownHtf = htfTrend === "down";
-          md.trendUp = md.trendUpHtf;
-          md.trendDown = md.trendDownHtf;
-          if (!md.trendUp && !md.trendDown) return;
+          const htfTrend = getTrend(sH.close, pair.emaFast, pair.emaSlow);
+          const trendUp = htfTrend === "up";
+          const trendDown = htfTrend === "down";
+          if (!trendUp && !trendDown) continue;
 
-          // Recent EMA2/5 cross within last 5 bars, aligned with trend
-          const ema2 = calculateEMA(s15.close, 2);
-          const ema5 = calculateEMA(s15.close, 5);
-          const cross = recentEmaCross(ema2, ema5, 5);
-          if (md.trendUp && cross !== "bullish") return;
-          if (md.trendDown && cross !== "bearish") return;
+          const emaSlowH = calculateEMA(sH.close, pair.emaSlow);
+          const formingH = sH.close.length - 1;
 
-          // Forming 15m candle on the other side of EMA5 (pullback)
-          const forming = s15.close.length - 1;
+          // Forming HTF candle on other side of EMA-slow (pullback)
           const formingPullback =
-            (md.trendUp && s15.low[forming] <= ema5[forming]) ||
-            (md.trendDown && s15.high[forming] >= ema5[forming]);
-          if (!formingPullback) return;
+            (trendUp && sH.low[formingH] <= emaSlowH[formingH]) ||
+            (trendDown && sH.high[formingH] >= emaSlowH[formingH]);
+          if (!formingPullback) continue;
 
-          // Opposite HTF trend → close open multipliers
-          const openPos15 = positions.filter(
+          // Opposite HTF trend → close only this pair's positions
+          const openPos = positions.filter(
             (p) =>
               p?.name === symbol &&
+              p?.pairId === pair.id &&
               (p.type === "MULTUP" || p.type === "MULTDOWN"),
           );
-          for (const position of openPos15) {
+          for (const position of openPos) {
             const contractId = position.contract_id;
             const contractState = getContractState(contractId);
             if (contractState?.state === "CLOSING") continue;
-            if (position.type === "MULTUP" && md.trendDownHtf) {
+            if (position.type === "MULTUP" && trendDown) {
               try {
-                closePosition(symbol, contractId, "Opposite 15m EMA2/5 trend");
+                closePosition(
+                  symbol,
+                  contractId,
+                  `Opposite ${pair.id} EMA${pair.emaFast}/${pair.emaSlow} trend`,
+                );
               } catch (error) {
                 sendMessage(String(error));
               }
-            } else if (position.type === "MULTDOWN" && md.trendUpHtf) {
+            } else if (position.type === "MULTDOWN" && trendUp) {
               try {
-                closePosition(symbol, contractId, "Opposite 15m EMA2/5 trend");
+                closePosition(
+                  symbol,
+                  contractId,
+                  `Opposite ${pair.id} EMA${pair.emaFast}/${pair.emaSlow} trend`,
+                );
               } catch (error) {
                 sendMessage(String(error));
               }
             }
           }
-          return;
-        }
 
-        // --- Stage 2: 1m entry when HTF conditions hold ---
-        if (granularity !== TF_1M) return;
-        if (
-          !s15 ||
-          !s1 ||
-          s15.historyPending ||
-          s1.historyPending ||
-          s15.close.length < 10 ||
-          s1.close.length < 10
-        ) {
-          return;
-        }
+          // Entries only on LTF stream
+          if (granularity !== pair.ltf) continue;
 
-        // Re-validate HTF
-        const htfTrend = getTrend(s15.close, 2, 5);
-        md.trendUpHtf = htfTrend === "up";
-        md.trendDownHtf = htfTrend === "down";
-        md.trendUp = md.trendUpHtf;
-        md.trendDown = md.trendDownHtf;
-        if (!md.trendUp && !md.trendDown) return;
-
-        const ema2 = calculateEMA(s15.close, 2);
-        const ema5_15 = calculateEMA(s15.close, 5);
-        const cross = recentEmaCross(ema2, ema5_15, 5);
-        if (md.trendUp && cross !== "bullish") return;
-        if (md.trendDown && cross !== "bearish") return;
-
-        const forming15 = s15.close.length - 1;
-        const formingPullback =
-          (md.trendUp && s15.low[forming15] <= ema5_15[forming15]) ||
-          (md.trendDown && s15.high[forming15] >= ema5_15[forming15]);
-        if (!formingPullback) return;
-
-        // 1m: trendContinuation with heiken ashi candles in HTF direction
-        const ha = calculateHeikinAshi(s1.open, s1.high, s1.low, s1.close);
-        if (!trendContinuation(htfTrend, ha.open, ha.close, ha.high, ha.low)) {
-          return;
-        }
-
-        // Any of last four 1m bars on trend side of current 15m EMA5
-        // up: high < 15m EMA5 | down: low > 15m EMA5
-        const htfEma5 = ema5_15[forming15];
-        const beyondPrice = anyOfLastFourBeyondPrice(
-          htfTrend,
-          s1.high,
-          s1.low,
-          s1.close,
-          htfEma5,
-        );
-        if (!beyondPrice) return;
-
-        // Opposite HTF trend close
-        const openPos = positions.filter(
-          (p) =>
-            p?.name === symbol &&
-            (p.type === "MULTUP" || p.type === "MULTDOWN"),
-        );
-        for (const position of openPos) {
-          const contractId = position.contract_id;
-          const contractState = getContractState(contractId);
-          if (contractState?.state === "CLOSING") continue;
-          if (position.type === "MULTUP" && md.trendDown) {
-            try {
-              closePosition(symbol, contractId, "Opposite 15m EMA2/5 trend");
-            } catch (error) {
-              sendMessage(String(error));
-            }
-          } else if (position.type === "MULTDOWN" && md.trendUp) {
-            try {
-              closePosition(symbol, contractId, "Opposite 15m EMA2/5 trend");
-            } catch (error) {
-              sendMessage(String(error));
-            }
+          // LTF: trendContinuation (normal candles) in HTF direction
+          const ha = calculateHeikenAshi(sL.open, sL.close, sL.high, sL.low);
+          if (
+            !trendContinuation(htfTrend, ha.open, ha.close, ha.high, ha.low)
+          ) {
+            continue;
           }
-        }
 
-        const symbolIsPending =
-          md.tradeState === "PROPOSAL_PENDING" ||
-          md.tradeState === "BUY_PENDING";
-        const hasOpen = hasOpenForSymbol(symbol);
-
-        if (
-          hasOpen ||
-          symbolIsPending ||
-          md.tradeState !== "IDLE" ||
-          Math.trunc(balance) === 0 ||
-          amount == null ||
-          amount > balance ||
-          !tradeSymbols.includes(symbol)
-        ) {
-          return;
-        }
-
-        if (md.canAlert && alertSymbols.includes(symbol)) {
-          sendMessage(
-            `${md.trendUp ? "Bullish" : "Bearish"} 15m EMA2/5 + 1m continuation @ HTF EMA5 on ${symbol}`,
+          // Any of last four LTF bars on trend side of current HTF EMA-slow
+          const htfEmaLevel = emaSlowH[formingH];
+          const sideOk = anyOfLastFourBeyondPrice(
+            htfTrend,
+            sL.high,
+            sL.low,
+            sL.close,
+            htfEmaLevel,
           );
-          md.canAlert = false;
-        }
+          if (!sideOk) continue;
 
-        if (md.trendUp) {
-          md.entryCandle = data.ohlc.open_time;
-          setPairPending(symbol, PAIR_ID, "PROPOSAL_PENDING");
-          try {
-            await getMultiProposal(
-              "MULTUP",
-              symbol,
-              amount,
-              md.multiplier_range[0],
-              PORTION,
-              PAIR_ID,
-              RR,
-            );
-          } catch (error) {
-            clearPairPending(symbol, PAIR_ID);
-            sendMessage(String(error));
+          if (
+            hasOpenForPair(symbol, pair.id) ||
+            isPairPending(symbol, pair.id) ||
+            Math.trunc(balance) === 0 ||
+            amount == null ||
+            amount > balance ||
+            !tradeSymbols.includes(symbol)
+          ) {
+            continue;
           }
-        } else if (md.trendDown) {
-          md.entryCandle = data.ohlc.open_time;
-          setPairPending(symbol, PAIR_ID, "PROPOSAL_PENDING");
+
+          if (md.canAlert && alertSymbols.includes(symbol)) {
+            sendMessage(
+              `${trendUp ? "Bullish" : "Bearish"} ${pair.id} EMA${pair.emaFast}/${pair.emaSlow} + LTF continuation @ HTF EMA${pair.emaSlow} on ${symbol}`,
+            );
+            md.canAlert = false;
+          }
+
+          const direction = trendUp ? "MULTUP" : "MULTDOWN";
+          setPairPending(symbol, pair.id, "PROPOSAL_PENDING");
           try {
             await getMultiProposal(
-              "MULTDOWN",
+              direction,
               symbol,
               amount,
               md.multiplier_range[0],
-              PORTION,
-              PAIR_ID,
-              RR,
+              pair.portion,
+              pair.id,
+              pair.rr,
             );
           } catch (error) {
-            clearPairPending(symbol, PAIR_ID);
+            clearPairPending(symbol, pair.id);
             sendMessage(String(error));
           }
         }
