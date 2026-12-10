@@ -11,6 +11,7 @@ import {
   calculateEMA,
   getTrend,
   anyOfLastFourBeyondPrice,
+  calculateHeikinAshi,
 } from "./util.js";
 
 dotenv.config();
@@ -130,7 +131,7 @@ const symbols = [
   // "1HZ30V",
   // "1HZ50V",
   // "R_50",
-  // "1HZ75V",
+  "1HZ75V",
   // "R_75",
   // "1HZ90V",
   // "1HZ100V",
@@ -1064,7 +1065,7 @@ async function connectWebSocket() {
           if (granularity !== pair.ltf) continue;
 
           // LTF: trendContinuation (normal candles) in HTF direction
-          const ha = calculateHeikenAshi(sL.open, sL.close, sL.high, sL.low);
+          const ha = calculateHeikinAshi(sL.open, sL.close, sL.high, sL.low);
           if (
             !trendContinuation(htfTrend, ha.open, ha.close, ha.high, ha.low)
           ) {
