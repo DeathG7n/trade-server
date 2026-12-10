@@ -48,17 +48,20 @@ let authorized = false;
 let portfolioSynced = false;
 let lastBalance = null;
 
-// Strategy: dual independent TF pairs (normal candles)
-// Pair A: 15m → 1m | portion 4
-// Pair B: 1h  → 5m | portion 2
-// Shared rules per pair (EMA9 / EMA14) — no recent EMA cross:
-//   HTF trend: EMA9 vs EMA14
-//   HTF forming bar on other side of EMA14 (up: low<=EMA14, down: high>=EMA14)
-//   LTF: trendContinuation in HTF direction
-//   LTF: any of last 4 bars on trend side of HTF EMA14
-//        up: high <= HTF EMA14 | down: low >= HTF EMA14
-// Max 1 open trade per (symbol, pairId). Pairs trade independently.
-// rr = TP multiple of SL
+// Strategy: Three independent timeframe pairs
+// Pair A: 15m → 1m
+// Pair B: 1h  → 5m
+// Pair C: 4h  → 15m (NEW)
+//
+// Shared rules:
+// EMA 9 / EMA 14
+// HTF trend identification
+// HTF forming candle pullback to EMA 14
+// LTF Heikin-Ashi continuation
+// LTF confirmation using last four candles
+// Maximum one open trade per symbol/pair
+// RR = 1:8
+
 const PAIRS = [
   {
     id: "15m_1m",
@@ -78,7 +81,17 @@ const PAIRS = [
     portion: 2,
     rr: 8,
   },
+  {
+    id: "4h_15m",
+    htf: 14400,
+    ltf: 900,
+    emaFast: 9,
+    emaSlow: 14,
+    portion: 1.111111111111111,
+    rr: 8,
+  },
 ];
+
 const ALL_TFS = [...new Set(PAIRS.flatMap((p) => [p.htf, p.ltf]))];
 const HISTORY_RESYNC_MS = 15 * 60 * 1000;
 const subscribedContracts = new Set();
@@ -337,7 +350,7 @@ async function getMultiProposal(
   pairId,
   rr,
 ) {
-  const stopLoss = stake / portion;
+  const stopLoss = Math.trunc((stake / portion) * 100) / 100;
   const takeProfit = stopLoss * rr;
 
   const request = {
@@ -1273,9 +1286,9 @@ async function connectWebSocket() {
             await update(position.stoploss, id, symbol);
           }
 
-          if (position.stoploss !== 0 && profit <= position.stoploss) {
-            closePosition(symbol, id, "Stop Loss Hit");
-          }
+          // if (position.stoploss !== 0 && profit <= position.stoploss) {
+          //   closePosition(symbol, id, "Stop Loss Hit");
+          // }
         }
 
         const runningTrade = {
