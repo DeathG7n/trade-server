@@ -1065,7 +1065,7 @@ async function connectWebSocket() {
           if (granularity !== pair.ltf) continue;
 
           // LTF: trendContinuation (normal candles) in HTF direction
-          const ha = calculateHeikinAshi(sL.open, sL.close, sL.high, sL.low);
+          const ha = calculateHeikinAshi(sL.open, sL.high, sL.low, sL.close);
           if (
             !trendContinuation(htfTrend, ha.open, ha.close, ha.high, ha.low)
           ) {
