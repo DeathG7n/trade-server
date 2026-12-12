@@ -48,47 +48,23 @@ let authorized = false;
 let portfolioSynced = false;
 let lastBalance = null;
 
-// Strategy: Three independent timeframe pairs
-// Pair A: 15m → 1m
-// Pair B: 1h  → 5m
-// Pair C: 4h  → 15m (NEW)
-//
-// Shared rules:
-// EMA 9 / EMA 14
-// HTF trend identification
+// Strategy: single pair 15m → 2m (normal HTF, Heikin Ashi LTF continuation)
+// EMA 9 / EMA 14 on HTF
 // HTF forming candle pullback to EMA 14
-// LTF Heikin-Ashi continuation
-// LTF confirmation using last four candles
-// Maximum one open trade per symbol/pair
-// RR = 1:8
+// LTF Heikin-Ashi trendContinuation in HTF direction
+// LTF: any of last 4 bars on trend side of HTF EMA 14
+// Maximum ONE open trade per symbol (any multiplier)
+// portion = 4, RR = 1:4
 
 const PAIRS = [
   {
-    id: "15m_1m",
+    id: "15m_2m",
     htf: 900,
-    ltf: 60,
+    ltf: 120,
     emaFast: 9,
     emaSlow: 14,
     portion: 4,
-    rr: 8,
-  },
-  {
-    id: "1h_5m",
-    htf: 3600,
-    ltf: 300,
-    emaFast: 9,
-    emaSlow: 14,
-    portion: 2,
-    rr: 8,
-  },
-  {
-    id: "4h_15m",
-    htf: 14400,
-    ltf: 900,
-    emaFast: 9,
-    emaSlow: 14,
-    portion: 1.111111111111111,
-    rr: 8,
+    rr: 4,
   },
 ];
 
@@ -148,7 +124,7 @@ const symbols = [
   // "R_75",
   // "1HZ90V",
   // "1HZ100V",
-  "R_100",
+  // "R_100",
   // "JD10",
   // "JD25",
   // "JD50",
@@ -311,13 +287,13 @@ function clearPairPending(symbol, pairId) {
   console.log(`🔄 ${symbol} [${pairId}] state -> IDLE`);
 }
 
-function isPairPending(symbol, pairId) {
-  const meta = pendingTrades.get(pairKey(symbol, pairId));
-  return (
-    !!meta &&
-    (meta.state === "PROPOSAL_PENDING" || meta.state === "BUY_PENDING")
-  );
-}
+// function isPairPending(symbol, pairId) {
+//   const meta = pendingTrades.get(pairKey(symbol, pairId));
+//   return (
+//     !!meta &&
+//     (meta.state === "PROPOSAL_PENDING" || meta.state === "BUY_PENDING")
+//   );
+// }
 
 function findPairPendingProposal(symbol) {
   for (const meta of pendingTrades.values()) {
@@ -331,14 +307,16 @@ function findPairPendingProposal(symbol) {
   return null;
 }
 
-/** Max one open multiplier per (symbol, pairId) */
-function hasOpenForPair(symbol, pairId) {
+/** Max one open multiplier per symbol (any pair / direction) */
+function hasOpenForSymbol(symbol) {
   return positions.some(
-    (p) =>
-      p?.name === symbol &&
-      p?.pairId === pairId &&
-      (p.type === "MULTUP" || p.type === "MULTDOWN"),
+    (p) => p?.name === symbol && (p.type === "MULTUP" || p.type === "MULTDOWN"),
   );
+}
+
+/** True if this symbol already has a proposal/buy in flight */
+function hasPendingForSymbol(symbol) {
+  return !!findPairPendingProposal(symbol);
 }
 
 async function getMultiProposal(
@@ -773,10 +751,10 @@ async function connectWebSocket() {
 
         balance = Math.trunc(balance);
 
-        if (balance < 7) {
+        if (balance < 3) {
           amount = 1;
         } else {
-          const forefeit = 2 ** Math.floor(Math.log2(balance / 7) + 1);
+          const forefeit = 2 ** Math.floor(Math.log2(balance / 3) + 1);
 
           amount = Math.min(1000, forefeit);
         }
@@ -1009,7 +987,7 @@ async function connectWebSocket() {
           series.low[last] = Number(data.ohlc.low);
         }
 
-        // ---- Dual-pair strategy evaluation ----
+        // ---- 15m → 2m strategy evaluation ----
         for (const pair of PAIRS) {
           if (granularity !== pair.htf && granularity !== pair.ltf) continue;
 
@@ -1041,10 +1019,10 @@ async function connectWebSocket() {
           if (!formingPullback) continue;
 
           // Opposite HTF trend → close only this pair's positions
+          // Close any open multiplier on this symbol if HTF trend flipped
           const openPos = positions.filter(
             (p) =>
               p?.name === symbol &&
-              p?.pairId === pair.id &&
               (p.type === "MULTUP" || p.type === "MULTDOWN"),
           );
           for (const position of openPos) {
@@ -1096,9 +1074,10 @@ async function connectWebSocket() {
           );
           if (!sideOk) continue;
 
+          // Hard cap: one trade (or in-flight proposal) per symbol
           if (
-            hasOpenForPair(symbol, pair.id) ||
-            isPairPending(symbol, pair.id) ||
+            hasOpenForSymbol(symbol) ||
+            hasPendingForSymbol(symbol) ||
             Math.trunc(balance) === 0 ||
             amount == null ||
             amount > balance ||
@@ -1274,7 +1253,7 @@ async function connectWebSocket() {
             return;
           }
 
-          if (pip >= risk * 2 && position.stoploss === 0) {
+          if (pip >= risk && position.stoploss === 0) {
             position.stoploss = Math.abs(commission);
 
             await update(position.stoploss, id, symbol);
