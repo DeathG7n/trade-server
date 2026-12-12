@@ -514,10 +514,10 @@ export function anyOfLastFourBeyondEma(trend, high, low, emaClose, period) {
 }
 
 /**
- * At least one of the last four bars (incl. forming) trades beyond price
- * in the pullback sense of the trend:
- * up   → low <= price
- * down → high >= price
+ * At least one of the last four bars (incl. forming) is on the trend side
+ * of `price` (typically HTF EMA-slow):
+ * up   → low <= price  (bar entirely at/below level)
+ * down → high  >= price  (bar entirely at/above level)
  */
 export function anyOfLastFourBeyondPrice(trend, high, low, close, price) {
   const len = high.length;

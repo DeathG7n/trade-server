@@ -53,7 +53,10 @@ let lastBalance = null;
 // HTF forming candle pullback to EMA 14
 // LTF Heikin-Ashi trendContinuation in HTF direction
 // LTF: any of last 4 bars on trend side of HTF EMA 14
+//        up: high <= EMA14 | down: low >= EMA14
+// Entries only on NEW LTF candle (not every tick)
 // Maximum ONE open trade per symbol (any multiplier)
+// Stuck historyPending / proposal pending auto-clear after 45s
 // portion = 4, RR = 1:4
 
 const PAIRS = [
@@ -70,6 +73,9 @@ const PAIRS = [
 
 const ALL_TFS = [...new Set(PAIRS.flatMap((p) => [p.htf, p.ltf]))];
 const HISTORY_RESYNC_MS = 15 * 60 * 1000;
+const HISTORY_PENDING_TIMEOUT_MS = 45 * 1000; // unblock if history never returns
+const PENDING_TRADE_TIMEOUT_MS = 45 * 1000; // clear stuck PROPOSAL/BUY pending
+const MIN_LTF_BARS = 30; // enough bars for HA + trendContinuation
 const subscribedContracts = new Set();
 const contractStates = new Map();
 const pendingTrades = new Map(); // key: `${symbol}::${pairId}`
@@ -90,8 +96,39 @@ function emptySeries() {
     low: [],
     openTime: 0,
     historyPending: false,
+    historyPendingSince: 0,
     lastHistoryAt: 0,
   };
+}
+
+/** If history has been pending too long, clear the flag so trading can resume */
+function clearStaleHistoryPending(series) {
+  if (
+    series?.historyPending &&
+    series.historyPendingSince &&
+    Date.now() - series.historyPendingSince > HISTORY_PENDING_TIMEOUT_MS
+  ) {
+    console.warn("⚠️ historyPending timed out — clearing flag");
+    series.historyPending = false;
+    series.historyPendingSince = 0;
+  }
+}
+
+/** Drop PROPOSAL/BUY pending rows older than PENDING_TRADE_TIMEOUT_MS */
+function clearStalePendingTrades() {
+  const now = Date.now();
+  for (const [key, meta] of pendingTrades.entries()) {
+    const age = now - (meta.updatedAt || 0);
+    if (
+      age > PENDING_TRADE_TIMEOUT_MS &&
+      (meta.state === "PROPOSAL_PENDING" || meta.state === "BUY_PENDING")
+    ) {
+      console.warn(
+        `⚠️ Stale pending ${meta.symbol} [${meta.pairId}] (${meta.state}) — clearing with a key of ${key}`,
+      );
+      clearPairPending(meta.symbol, meta.pairId);
+    }
+  }
 }
 
 function subscribeCandles(symbol, granularity) {
@@ -920,6 +957,7 @@ async function connectWebSocket() {
           series.high = data.candles.map((c) => Number(c.high));
           series.low = data.candles.map((c) => Number(c.low));
           series.historyPending = false;
+          series.historyPendingSince = 0;
           series.lastHistoryAt = Date.now();
         } catch (error) {
           sendMessage(String(error));
@@ -966,6 +1004,7 @@ async function connectWebSocket() {
             Date.now() - series.lastHistoryAt > HISTORY_RESYNC_MS;
           if (needHist && !series.historyPending) {
             series.historyPending = true;
+            series.historyPendingSince = Date.now();
             send({
               ticks_history: symbol,
               style: "candles",
@@ -988,18 +1027,24 @@ async function connectWebSocket() {
         }
 
         // ---- 15m → 2m strategy evaluation ----
+        clearStalePendingTrades();
+
         for (const pair of PAIRS) {
           if (granularity !== pair.htf && granularity !== pair.ltf) continue;
 
           const sH = md.series[pair.htf];
           const sL = md.series[pair.ltf];
+          if (!sH || !sL) continue;
+
+          // Unblock if history request hung
+          clearStaleHistoryPending(sH);
+          clearStaleHistoryPending(sL);
+
           if (
-            !sH ||
-            !sL ||
             sH.historyPending ||
             sL.historyPending ||
             sH.close.length < pair.emaSlow + 5 ||
-            sL.close.length < 10
+            sL.close.length < MIN_LTF_BARS
           ) {
             continue;
           }
@@ -1052,10 +1097,10 @@ async function connectWebSocket() {
             }
           }
 
-          // Entries only on LTF stream
-          if (granularity !== pair.ltf) continue;
+          // Entries only on a NEW LTF candle (avoid mid-bar spam)
+          if (granularity !== pair.ltf || !isNewCandle) continue;
 
-          // LTF: trendContinuation (normal candles) in HTF direction
+          // LTF: trendContinuation on Heikin Ashi in HTF direction
           const ha = calculateHeikinAshi(sL.open, sL.high, sL.low, sL.close);
           if (
             !trendContinuation(htfTrend, ha.open, ha.close, ha.high, ha.low)
