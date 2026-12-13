@@ -67,7 +67,7 @@ const PAIRS = [
     emaFast: 9,
     emaSlow: 14,
     portion: 4,
-    rr: 4,
+    rr: 8,
   },
 ];
 
