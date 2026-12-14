@@ -66,8 +66,8 @@ const PAIRS = [
     ltf: 120,
     emaFast: 9,
     emaSlow: 14,
-    portion: 4,
-    rr: 8,
+    portion: 2,
+    rr: 4,
   },
 ];
 
@@ -788,10 +788,10 @@ async function connectWebSocket() {
 
         balance = Math.trunc(balance);
 
-        if (balance < 3) {
+        if (balance < 7) {
           amount = 1;
         } else {
-          const forefeit = 2 ** Math.floor(Math.log2(balance / 3) + 1);
+          const forefeit = 2 ** Math.floor(Math.log2(balance / 7) + 1);
 
           amount = Math.min(1000, forefeit);
         }
@@ -1054,15 +1054,6 @@ async function connectWebSocket() {
           const trendDown = htfTrend === "down";
           if (!trendUp && !trendDown) continue;
 
-          const emaSlowH = calculateEMA(sH.close, pair.emaSlow);
-          const formingH = sH.close.length - 1;
-
-          // Forming HTF candle on other side of EMA-slow (pullback)
-          const formingPullback =
-            (trendUp && sH.low[formingH] <= emaSlowH[formingH]) ||
-            (trendDown && sH.high[formingH] >= emaSlowH[formingH]);
-          if (!formingPullback) continue;
-
           // Opposite HTF trend → close only this pair's positions
           // Close any open multiplier on this symbol if HTF trend flipped
           const openPos = positions.filter(
@@ -1096,6 +1087,15 @@ async function connectWebSocket() {
               }
             }
           }
+
+          const emaSlowH = calculateEMA(sH.close, pair.emaSlow);
+          const formingH = sH.close.length - 1;
+
+          // Forming HTF candle on other side of EMA-slow (pullback)
+          const formingPullback =
+            (trendUp && sH.low[formingH] <= emaSlowH[formingH]) ||
+            (trendDown && sH.high[formingH] >= emaSlowH[formingH]);
+          if (!formingPullback) continue;
 
           // Entries only on a NEW LTF candle (avoid mid-bar spam)
           if (granularity !== pair.ltf || !isNewCandle) continue;

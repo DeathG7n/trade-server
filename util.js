@@ -537,7 +537,7 @@ export function anyOfLastFourBeyondPrice(trend, high, low, close, price) {
  */
 export function getTrend(close, fastPeriod, slowPeriod) {
   const len = close.length;
-  const prev = len - 2;
+  const prev = len - 1;
   if (prev < slowPeriod) return "none";
   const fastEma = calculateEMA(close, fastPeriod);
   const slowEma = calculateEMA(close, slowPeriod);
