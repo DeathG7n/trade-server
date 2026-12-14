@@ -535,9 +535,40 @@ export function anyOfLastFourBeyondPrice(trend, high, low, close, price) {
  * 1m trend from fastEma vs slowEma on last closed bar.
  * Returns "up" | "down" | "none".
  */
+/**
+ * Count how many times HTF trend direction flips over the last `lookback`
+ * closed bars (EMA fast vs slow on each bar). Used to skip ranging markets.
+ * Returns number of up<->down changes (ignores "none" bars for change count).
+ */
+export function countTrendChanges(close, fastPeriod, slowPeriod, lookback) {
+  const len = close.length;
+  const lastClosed = len - 2; // exclude forming bar
+  if (lastClosed < slowPeriod || lookback < 2) return 0;
+
+  const fastEma = calculateEMA(close, fastPeriod);
+  const slowEma = calculateEMA(close, slowPeriod);
+
+  const start = Math.max(slowPeriod, lastClosed - lookback + 1);
+  let changes = 0;
+  let prevDir = null;
+
+  for (let i = start; i <= lastClosed; i++) {
+    let dir = "none";
+    if (fastEma[i] > slowEma[i]) dir = "up";
+    else if (fastEma[i] < slowEma[i]) dir = "down";
+
+    if (prevDir && dir !== "none" && dir !== prevDir) {
+      changes++;
+    }
+    if (dir !== "none") prevDir = dir;
+  }
+
+  return changes;
+}
+
 export function getTrend(close, fastPeriod, slowPeriod) {
   const len = close.length;
-  const prev = len - 1;
+  const prev = len - 2; // last closed bar
   if (prev < slowPeriod) return "none";
   const fastEma = calculateEMA(close, fastPeriod);
   const slowEma = calculateEMA(close, slowPeriod);

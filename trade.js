@@ -12,6 +12,7 @@ import {
   getTrend,
   anyOfLastFourBeyondPrice,
   calculateHeikinAshi,
+  countTrendChanges,
 } from "./util.js";
 
 dotenv.config();
@@ -51,13 +52,14 @@ let lastBalance = null;
 // Strategy: single pair 15m → 2m (normal HTF, Heikin Ashi LTF continuation)
 // EMA 9 / EMA 14 on HTF
 // HTF forming candle pullback to EMA 14
+// Skip entries if >1 trend change in last 15 HTF closed bars (ranging filter)
 // LTF Heikin-Ashi trendContinuation in HTF direction
 // LTF: any of last 4 bars on trend side of HTF EMA 14
 //        up: high <= EMA14 | down: low >= EMA14
 // Entries only on NEW LTF candle (not every tick)
 // Maximum ONE open trade per symbol (any multiplier)
 // Stuck historyPending / proposal pending auto-clear after 45s
-// portion = 4, RR = 1:4
+// portion / RR from PAIRS config
 
 const PAIRS = [
   {
@@ -76,6 +78,8 @@ const HISTORY_RESYNC_MS = 15 * 60 * 1000;
 const HISTORY_PENDING_TIMEOUT_MS = 45 * 1000; // unblock if history never returns
 const PENDING_TRADE_TIMEOUT_MS = 45 * 1000; // clear stuck PROPOSAL/BUY pending
 const MIN_LTF_BARS = 30; // enough bars for HA + trendContinuation
+const TREND_CHANGE_LOOKBACK = 15; // HTF closed bars for ranging check
+const MAX_TREND_CHANGES = 1; // block entries if more flips than this
 const subscribedContracts = new Set();
 const contractStates = new Map();
 const pendingTrades = new Map(); // key: `${symbol}::${pairId}`
@@ -158,7 +162,7 @@ const symbols = [
   // "1HZ50V",
   // "R_50",
   "1HZ75V",
-  // "R_75",
+  "R_75",
   // "1HZ90V",
   // "1HZ100V",
   // "R_100",
@@ -1043,7 +1047,7 @@ async function connectWebSocket() {
           if (
             sH.historyPending ||
             sL.historyPending ||
-            sH.close.length < pair.emaSlow + 5 ||
+            sH.close.length < pair.emaSlow + TREND_CHANGE_LOOKBACK + 5 ||
             sL.close.length < MIN_LTF_BARS
           ) {
             continue;
@@ -1053,6 +1057,16 @@ async function connectWebSocket() {
           const trendUp = htfTrend === "up";
           const trendDown = htfTrend === "down";
           if (!trendUp && !trendDown) continue;
+
+          // Ranging filter: >1 EMA trend flip in last 15 HTF closed bars → no new entries
+          // (opposite-trend closes still run above / below this gate as structured)
+          const trendFlips = countTrendChanges(
+            sH.close,
+            pair.emaFast,
+            pair.emaSlow,
+            TREND_CHANGE_LOOKBACK,
+          );
+          const ranging = trendFlips > MAX_TREND_CHANGES;
 
           // Opposite HTF trend → close only this pair's positions
           // Close any open multiplier on this symbol if HTF trend flipped
@@ -1099,6 +1113,9 @@ async function connectWebSocket() {
 
           // Entries only on a NEW LTF candle (avoid mid-bar spam)
           if (granularity !== pair.ltf || !isNewCandle) continue;
+
+          // No new trades in choppy HTF (more than one trend change in lookback)
+          if (ranging) continue;
 
           // LTF: trendContinuation on Heikin Ashi in HTF direction
           const ha = calculateHeikinAshi(sL.open, sL.high, sL.low, sL.close);
