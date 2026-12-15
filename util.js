@@ -298,7 +298,7 @@ export function trendContinuation(trend, open, close, high, low) {
       low[prevIndex] <= low[thirdIndex] &&
       close[prevIndex] >= low[thirdIndex]
     ) {
-      return true;
+      return null;
     }
   }
   if (trend === "down") {
@@ -315,12 +315,11 @@ export function trendContinuation(trend, open, close, high, low) {
       high[prevIndex] >= high[thirdIndex] &&
       close[prevIndex] <= high[thirdIndex]
     ) {
-      return true;
+      return null;
     }
   }
   return null;
 }
-
 
 /**
  * HTF continuation: closed bar crosses EMA21 in trend direction with matching candle color.
@@ -359,7 +358,11 @@ export function candleRangeTheoryEntry(trend, high, low, close, open) {
   const len = close.length;
   const prevIndex = len - 2;
   const thirdIndex = len - 3;
-  if (trend === "up" && bearish(open, close, thirdIndex) && bullish(open, close, prevIndex)) {
+  if (
+    trend === "up" &&
+    bearish(open, close, thirdIndex) &&
+    bullish(open, close, prevIndex)
+  ) {
     if (
       low[prevIndex] <= low[thirdIndex] &&
       close[prevIndex] >= low[thirdIndex]
@@ -367,7 +370,11 @@ export function candleRangeTheoryEntry(trend, high, low, close, open) {
       return true;
     }
   }
-  if (trend === "down" && bullish(open, close, thirdIndex) && bearish(open, close, prevIndex)) {
+  if (
+    trend === "down" &&
+    bullish(open, close, thirdIndex) &&
+    bearish(open, close, prevIndex)
+  ) {
     if (
       high[prevIndex] >= high[thirdIndex] &&
       close[prevIndex] <= high[thirdIndex]
@@ -429,7 +436,6 @@ export function withinHtfCandleRange(high, low, close) {
   );
 }
 
-
 /**
  * Last closed bar (signalIndex) interacts with EMA21 in trend direction.
  * up: high or low is at/above EMA21
@@ -479,7 +485,6 @@ export function htfFormingPullback(trend, high, low, pct = 0.5) {
   return false;
 }
 
-
 /**
  * EMA series aligned with prices (oldest → newest).
  */
@@ -494,7 +499,6 @@ export function calculateEMA(prices, period) {
   }
   return out;
 }
-
 
 /**
  * At least one of the last four bars (incl. forming) trades beyond EMA21
@@ -528,8 +532,6 @@ export function anyOfLastFourBeyondPrice(trend, high, low, close, price) {
   }
   return false;
 }
-
-
 
 /**
  * 1m trend from fastEma vs slowEma on last closed bar.

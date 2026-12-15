@@ -11,8 +11,9 @@ import {
   calculateEMA,
   getTrend,
   anyOfLastFourBeyondPrice,
-  calculateHeikinAshi,
   countTrendChanges,
+  engulfingCandleEntry,
+  candleRangeTheoryEntry,
 } from "./util.js";
 
 dotenv.config();
@@ -49,27 +50,24 @@ let authorized = false;
 let portfolioSynced = false;
 let lastBalance = null;
 
-// Strategy: single pair 15m → 2m (normal HTF, Heikin Ashi LTF continuation)
-// EMA 9 / EMA 14 on HTF
-// HTF forming candle pullback to EMA 14
+// Strategy: single pair 15m → 1m (normal candles only)
+// HTF: EMA 9 / EMA 14 trend + forming pullback to EMA 14
 // Skip entries if >1 trend change in last 15 HTF closed bars (ranging filter)
-// LTF Heikin-Ashi trendContinuation in HTF direction
+// LTF entry (NEW 1m candle only):
+//   trendContinuation AND (engulfing OR candle range theory)
 // LTF: any of last 4 bars on trend side of HTF EMA 14
-//        up: high <= EMA14 | down: low >= EMA14
-// Entries only on NEW LTF candle (not every tick)
-// Maximum ONE open trade per symbol (any multiplier)
-// Stuck historyPending / proposal pending auto-clear after 45s
-// portion / RR from PAIRS config
+// Maximum ONE open trade per symbol
+// portion = 4, RR = 1:8
 
 const PAIRS = [
   {
-    id: "15m_2m",
+    id: "15m_1m",
     htf: 900,
-    ltf: 120,
+    ltf: 60,
     emaFast: 9,
     emaSlow: 14,
-    portion: 2,
-    rr: 4,
+    portion: 4,
+    rr: 8,
   },
 ];
 
@@ -1030,7 +1028,7 @@ async function connectWebSocket() {
           series.low[last] = Number(data.ohlc.low);
         }
 
-        // ---- 15m → 2m strategy evaluation ----
+        // ---- 15m → 1m strategy evaluation ----
         clearStalePendingTrades();
 
         for (const pair of PAIRS) {
@@ -1117,13 +1115,23 @@ async function connectWebSocket() {
           // No new trades in choppy HTF (more than one trend change in lookback)
           if (ranging) continue;
 
-          // LTF: trendContinuation on Heikin Ashi in HTF direction
-          const ha = calculateHeikinAshi(sL.open, sL.high, sL.low, sL.close);
-          if (
-            !trendContinuation(htfTrend, ha.open, ha.close, ha.high, ha.low)
-          ) {
-            continue;
-          }
+          // LTF: normal candles — continuation + (engulfing OR CRT)
+          const contOk = !!trendContinuation(
+            htfTrend,
+            sL.open,
+            sL.close,
+            sL.high,
+            sL.low,
+          );
+          const engulfOk = !!engulfingCandleEntry(htfTrend, sL.open, sL.close);
+          const crtOk = !!candleRangeTheoryEntry(
+            htfTrend,
+            sL.high,
+            sL.low,
+            sL.close,
+            sL.open,
+          );
+          if (!contOk || (!engulfOk && !crtOk)) continue;
 
           // Any of last four LTF bars on trend side of current HTF EMA-slow
           const htfEmaLevel = emaSlowH[formingH];
@@ -1150,7 +1158,7 @@ async function connectWebSocket() {
 
           if (md.canAlert && alertSymbols.includes(symbol)) {
             sendMessage(
-              `${trendUp ? "Bullish" : "Bearish"} ${pair.id} EMA${pair.emaFast}/${pair.emaSlow} + LTF continuation @ HTF EMA${pair.emaSlow} on ${symbol}`,
+              `${trendUp ? "Bullish" : "Bearish"} ${pair.id} EMA${pair.emaFast}/${pair.emaSlow} + cont+(engulf|CRT) @ HTF EMA${pair.emaSlow} on ${symbol}`,
             );
             md.canAlert = false;
           }
