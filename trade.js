@@ -51,23 +51,23 @@ let portfolioSynced = false;
 let lastBalance = null;
 
 // Strategy: single pair 15m → 1m (normal candles only)
-// HTF: EMA 9 / EMA 14 trend + forming pullback to EMA 14
+// HTF: EMA 5 / EMA 9 trend + forming pullback to EMA 9
 // Skip entries if >1 trend change in last 15 HTF closed bars (ranging filter)
 // LTF entry (NEW 1m candle only):
 //   trendContinuation AND (engulfing OR candle range theory)
-// LTF: any of last 4 bars on trend side of HTF EMA 14
+// LTF: any of last 4 bars on trend side of HTF EMA 9
 // Maximum ONE open trade per symbol
-// portion = 4, RR = 1:8
+// portion = 4, RR = 1:4
 
 const PAIRS = [
   {
     id: "15m_1m",
     htf: 900,
     ltf: 60,
-    emaFast: 9,
-    emaSlow: 14,
+    emaFast: 5,
+    emaSlow: 9,
     portion: 4,
-    rr: 8,
+    rr: 4,
   },
 ];
 
