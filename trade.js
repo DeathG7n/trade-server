@@ -50,24 +50,24 @@ let authorized = false;
 let portfolioSynced = false;
 let lastBalance = null;
 
-// Strategy: single pair 3m → 1m (normal candles only)
+// Strategy: single pair 30m → 5m (normal candles only)
 // HTF: EMA 21 / EMA 50 trend + forming pullback to EMA 50
-// Skip entries if >1 trend change in last 3 HTF closed bars (ranging filter)
-// LTF entry (NEW 1m candle only):
+// Skip entries if >1 trend change in last 15 HTF closed bars (ranging filter)
+// LTF entry (NEW 5m candle only):
 //   trendContinuation AND (engulfing OR candle range theory)
 // LTF: any of last 4 bars on trend side of HTF EMA 50
 // Maximum ONE open trade per symbol
-// portion = 4, RR = 1:2
+// portion = 2, RR = 1:8
 
 const PAIRS = [
   {
-    id: "3m_1m",
-    htf: 180,
-    ltf: 60,
+    id: "30m_5m",
+    htf: 1800,
+    ltf: 300,
     emaFast: 21,
     emaSlow: 50,
-    portion: 4,
-    rr: 2,
+    portion: 2,
+    rr: 8,
   },
 ];
 
@@ -75,7 +75,7 @@ const ALL_TFS = [...new Set(PAIRS.flatMap((p) => [p.htf, p.ltf]))];
 const HISTORY_RESYNC_MS = 15 * 60 * 1000;
 const HISTORY_PENDING_TIMEOUT_MS = 45 * 1000; // unblock if history never returns
 const PENDING_TRADE_TIMEOUT_MS = 45 * 1000; // clear stuck PROPOSAL/BUY pending
-const MIN_LTF_BARS = 30; // enough bars for HA + trendContinuation
+const MIN_LTF_BARS = 30; // enough bars for trendContinuation / patterns
 const TREND_CHANGE_LOOKBACK = 15; // HTF closed bars for ranging check
 const MAX_TREND_CHANGES = 1; // block entries if more flips than this
 const subscribedContracts = new Set();
@@ -1028,7 +1028,7 @@ async function connectWebSocket() {
           series.low[last] = Number(data.ohlc.low);
         }
 
-        // ---- 15m → 1m strategy evaluation ----
+        // ---- 30m → 5m strategy evaluation ----
         clearStalePendingTrades();
 
         for (const pair of PAIRS) {
@@ -1056,7 +1056,7 @@ async function connectWebSocket() {
           const trendDown = htfTrend === "down";
           if (!trendUp && !trendDown) continue;
 
-          // Ranging filter: >1 EMA trend flip in last 15 HTF closed bars → no new entries
+          // Ranging filter: >1 EMA trend flip in last TREND_CHANGE_LOOKBACK HTF closed bars → no new entries
           // (opposite-trend closes still run above / below this gate as structured)
           const trendFlips = countTrendChanges(
             sH.close,
