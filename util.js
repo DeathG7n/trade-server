@@ -284,8 +284,12 @@ export function trendContinuation(trend, open, close, high, low) {
   const prevIndex = len - 2;
   const thirdIndex = len - 3;
   const fourthIndex = len - 4;
+  const fifthIndex = len - 5;
+  const sixthIndex = len - 6;
   if (trend === "up") {
     if (
+      bearish(open, close, sixthIndex) &&
+      bearish(open, close, fifthIndex) &&
       bearish(open, close, fourthIndex) &&
       bearish(open, close, thirdIndex) &&
       bullish(open, close, prevIndex)
@@ -303,6 +307,8 @@ export function trendContinuation(trend, open, close, high, low) {
   }
   if (trend === "down") {
     if (
+      bullish(open, close, sixthIndex) &&
+      bullish(open, close, fifthIndex) &&
       bullish(open, close, fourthIndex) &&
       bullish(open, close, thirdIndex) &&
       bearish(open, close, prevIndex)

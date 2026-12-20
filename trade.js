@@ -50,24 +50,24 @@ let authorized = false;
 let portfolioSynced = false;
 let lastBalance = null;
 
-// Strategy: single pair 30m → 5m (normal candles only)
+// Strategy: single pair 30m → 1m (normal candles only)
 // HTF: EMA 21 / EMA 50 trend + forming pullback to EMA 50
 // Skip entries if >1 trend change in last 15 HTF closed bars (ranging filter)
-// LTF entry (NEW 5m candle only):
+// LTF entry (NEW 1m candle only):
 //   trendContinuation AND (engulfing OR candle range theory)
 // LTF: any of last 4 bars on trend side of HTF EMA 50
 // Maximum ONE open trade per symbol
-// portion = 2, RR = 1:8
+// portion = 4, RR = 1:3
 
 const PAIRS = [
   {
-    id: "30m_5m",
+    id: "30m_1m",
     htf: 1800,
-    ltf: 300,
+    ltf: 6,
     emaFast: 21,
     emaSlow: 50,
-    portion: 2,
-    rr: 8,
+    portion: 4,
+    rr: 3,
   },
 ];
 
