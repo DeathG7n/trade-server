@@ -63,7 +63,7 @@ const PAIRS = [
   {
     id: "30m_1m",
     htf: 1800,
-    ltf: 6,
+    ltf: 60,
     emaFast: 21,
     emaSlow: 50,
     portion: 4,
