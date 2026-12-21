@@ -151,19 +151,19 @@ const symbols = [
   // "stpRNG3",
   // "stpRNG4",
   // "stpRNG5",
-  "1HZ10V",
-  "R_10",
-  "1HZ15V",
-  "1HZ25V",
-  "R_25",
-  "1HZ30V",
-  "1HZ50V",
-  "R_50",
+  // "1HZ10V",
+  // "R_10",
+  // "1HZ15V",
+  // "1HZ25V",
+  // "R_25",
+  // "1HZ30V",
+  // "1HZ50V",
+  // "R_50",
   "1HZ75V",
-  "R_75",
-  "1HZ90V",
-  "1HZ100V",
-  "R_100",
+  // "R_75",
+  // "1HZ90V",
+  // "1HZ100V",
+  // "R_100",
   // "JD10",
   // "JD25",
   // "JD50",
@@ -790,10 +790,10 @@ async function connectWebSocket() {
 
         balance = Math.trunc(balance);
 
-        if (balance < 7) {
+        if (balance < 3) {
           amount = 1;
         } else {
-          const forefeit = 2 ** Math.floor(Math.log2(balance / 7) + 1);
+          const forefeit = 2 ** Math.floor(Math.log2(balance / 3) + 1);
 
           amount = Math.min(1000, forefeit);
         }
