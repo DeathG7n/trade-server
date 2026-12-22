@@ -14,6 +14,7 @@ import {
   countTrendChanges,
   engulfingCandleEntry,
   candleRangeTheoryEntry,
+  haramiEntry,
 } from "./util.js";
 
 dotenv.config();
@@ -54,7 +55,7 @@ let lastBalance = null;
 // HTF: EMA 9 / EMA 14 trend + forming pullback to EMA 14
 // Skip entries if >1 trend change in last 15 HTF closed bars (ranging filter)
 // LTF entry (NEW 1m candle only):
-//   trendContinuation AND (engulfing OR candle range theory)
+//   trendContinuation AND (engulfing OR candle range theory OR harami)
 // LTF: any of last 4 bars on trend side of HTF EMA 14
 // Maximum ONE open trade per symbol
 // portion = 4, RR = 1:3
@@ -1115,7 +1116,7 @@ async function connectWebSocket() {
           // No new trades in choppy HTF (more than one trend change in lookback)
           if (ranging) continue;
 
-          // LTF: normal candles — continuation + (engulfing OR CRT)
+          // LTF: normal candles — continuation + (engulfing OR CRT OR harami)
           const contOk = !!trendContinuation(
             htfTrend,
             sL.open,
@@ -1131,7 +1132,14 @@ async function connectWebSocket() {
             sL.close,
             sL.open,
           );
-          if (!contOk || (!engulfOk && !crtOk)) continue;
+          const haramiOk = !!haramiEntry(
+            htfTrend,
+            sL.open,
+            sL.close,
+            sL.high,
+            sL.low,
+          );
+          if (!contOk || (!engulfOk && !crtOk && !haramiOk)) continue;
 
           // Any of last four LTF bars on trend side of current HTF EMA-slow
           const htfEmaLevel = emaSlowH[formingH];
@@ -1323,21 +1331,21 @@ async function connectWebSocket() {
             return;
           }
 
-          if (pip >= risk && position.stoploss === 0) {
+          if (pip >= risk * 2 && position.stoploss === 0) {
             position.stoploss = Math.abs(commission);
 
             await update(position.stoploss, id, symbol);
           }
 
-          if (pip >= risk * 3 && position.stoploss === Math.abs(commission)) {
-            position.stoploss = Math.abs(lossAmount * 2);
+          // if (pip >= risk * 3 && position.stoploss === Math.abs(commission)) {
+          //   position.stoploss = Math.abs(lossAmount * 2);
 
-            await update(position.stoploss, id, symbol);
-          }
-
-          // if (position.stoploss !== 0 && profit <= position.stoploss) {
-          //   closePosition(symbol, id, "Stop Loss Hit");
+          //   await update(position.stoploss, id, symbol);
           // }
+
+          if (position.stoploss !== 0 && profit <= position.stoploss) {
+            closePosition(symbol, id, "Stop Loss Hit");
+          }
         }
 
         const runningTrade = {
