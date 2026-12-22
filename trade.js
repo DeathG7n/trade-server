@@ -51,11 +51,11 @@ let portfolioSynced = false;
 let lastBalance = null;
 
 // Strategy: single pair 30m → 1m (normal candles only)
-// HTF: EMA 21 / EMA 50 trend + forming pullback to EMA 50
+// HTF: EMA 9 / EMA 14 trend + forming pullback to EMA 14
 // Skip entries if >1 trend change in last 15 HTF closed bars (ranging filter)
 // LTF entry (NEW 1m candle only):
 //   trendContinuation AND (engulfing OR candle range theory)
-// LTF: any of last 4 bars on trend side of HTF EMA 50
+// LTF: any of last 4 bars on trend side of HTF EMA 14
 // Maximum ONE open trade per symbol
 // portion = 4, RR = 1:3
 
@@ -64,8 +64,8 @@ const PAIRS = [
     id: "30m_1m",
     htf: 1800,
     ltf: 60,
-    emaFast: 21,
-    emaSlow: 50,
+    emaFast: 9,
+    emaSlow: 14,
     portion: 4,
     rr: 3,
   },
@@ -790,10 +790,10 @@ async function connectWebSocket() {
 
         balance = Math.trunc(balance);
 
-        if (balance < 3) {
+        if (balance < 7) {
           amount = 1;
         } else {
-          const forefeit = 2 ** Math.floor(Math.log2(balance / 3) + 1);
+          const forefeit = 2 ** Math.floor(Math.log2(balance / 7) + 1);
 
           amount = Math.min(1000, forefeit);
         }
