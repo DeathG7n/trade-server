@@ -50,14 +50,17 @@ let authorized = false;
 let portfolioSynced = false;
 let lastBalance = null;
 
-// Strategy: single pair 30m → 1m (normal candles only)
-// HTF: EMA 9 / EMA 14 trend + forming pullback to EMA 14
-// Skip entries if >1 trend change in last 15 HTF closed bars (ranging filter)
-// LTF entry (NEW 1m candle only):
-//   trendContinuation AND (engulfing OR candle range theory OR harami)
-// LTF: any of last 4 bars on trend side of HTF EMA 14
-// Maximum ONE open trade per symbol
-// portion = 4, RR = 1:3
+// Strategy: single pair 30m → 1m
+// HTF (normal candles): EMA 21 / EMA 50 trend
+//   - forming 30m bar must pull back to EMA 50 (up: low<=EMA50, down: high>=EMA50)
+//   - skip NEW entries if >1 EMA trend flip in last 15 closed 30m bars (ranging filter)
+//   - opposite EMA21/50 trend closes open multipliers on that symbol
+// LTF (1m): entries only on a NEW 1m candle
+//   - strong Heikin Ashi entry in HTF direction (strongHaEntry)
+//   - any of last 4 ×1m bars on trend side of current HTF EMA 50
+//   - previous 1m bar closed near HTF EMA 50 (closedNearPrice)
+// Maximum ONE open trade (or in-flight proposal) per symbol
+// portion = 2, RR = 1:2
 
 const PAIRS = [
   {
@@ -75,7 +78,7 @@ const ALL_TFS = [...new Set(PAIRS.flatMap((p) => [p.htf, p.ltf]))];
 const HISTORY_RESYNC_MS = 15 * 60 * 1000;
 const HISTORY_PENDING_TIMEOUT_MS = 45 * 1000; // unblock if history never returns
 const PENDING_TRADE_TIMEOUT_MS = 45 * 1000; // clear stuck PROPOSAL/BUY pending
-const MIN_LTF_BARS = 30; // enough bars for trendContinuation / patterns
+const MIN_LTF_BARS = 30; // enough bars for HA / entry patterns
 const TREND_CHANGE_LOOKBACK = 15; // HTF closed bars for ranging check
 const MAX_TREND_CHANGES = 1; // block entries if more flips than this
 const subscribedContracts = new Set();
@@ -151,19 +154,19 @@ const symbols = [
   // "stpRNG3",
   // "stpRNG4",
   // "stpRNG5",
-  // "1HZ10V",
-  // "R_10",
-  // "1HZ15V",
-  // "1HZ25V",
-  // "R_25",
-  // "1HZ30V",
-  // "1HZ50V",
-  // "R_50",
+  "1HZ10V",
+  "R_10",
+  "1HZ15V",
+  "1HZ25V",
+  "R_25",
+  "1HZ30V",
+  "1HZ50V",
+  "R_50",
   "1HZ75V",
-  // "R_75",
-  // "1HZ90V",
-  // "1HZ100V",
-  // "R_100",
+  "R_75",
+  "1HZ90V",
+  "1HZ100V",
+  "R_100",
   // "JD10",
   // "JD25",
   // "JD50",
@@ -1028,7 +1031,7 @@ async function connectWebSocket() {
           series.low[last] = Number(data.ohlc.low);
         }
 
-        // ---- 30m → 5m strategy evaluation ----
+        // ---- 30m → 1m strategy evaluation ----
         clearStalePendingTrades();
 
         for (const pair of PAIRS) {
@@ -1115,7 +1118,7 @@ async function connectWebSocket() {
           // No new trades in choppy HTF (more than one trend change in lookback)
           if (ranging) continue;
 
-          // LTF: normal candles — continuation + (engulfing OR CRT OR harami)
+          // LTF: strong Heikin Ashi entry in HTF direction
           const ha = calculateHeikinAshi(sL.open, sL.high, sL.low, sL.close);
           const strongEntryOk = !!strongHaEntry(
             htfTrend,
@@ -1160,7 +1163,7 @@ async function connectWebSocket() {
 
           if (md.canAlert && alertSymbols.includes(symbol)) {
             sendMessage(
-              `${trendUp ? "Bullish" : "Bearish"} ${pair.id} EMA${pair.emaFast}/${pair.emaSlow} + cont+(engulf|CRT) @ HTF EMA${pair.emaSlow} on ${symbol}`,
+              `${trendUp ? "Bullish" : "Bearish"} ${pair.id} EMA${pair.emaFast}/${pair.emaSlow} + strongHA + near EMA${pair.emaSlow} on ${symbol}`,
             );
             md.canAlert = false;
           }
@@ -1325,17 +1328,17 @@ async function connectWebSocket() {
             return;
           }
 
-          if (pip >= risk * 2 && position.stoploss === 0) {
+          if (pip >= risk && position.stoploss === 0) {
             position.stoploss = Math.abs(commission);
 
             await update(position.stoploss, id, symbol);
           }
 
-          // if (pip >= risk * 3 && position.stoploss === Math.abs(commission)) {
-          //   position.stoploss = Math.abs(lossAmount * 2);
+          if (pip >= risk * 2 && position.stoploss === Math.abs(commission)) {
+            position.stoploss = Math.abs(lossAmount);
 
-          //   await update(position.stoploss, id, symbol);
-          // }
+            await update(position.stoploss, id, symbol);
+          }
 
           if (position.stoploss !== 0 && profit <= position.stoploss) {
             closePosition(symbol, id, "Stop Loss Hit");
