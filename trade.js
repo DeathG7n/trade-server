@@ -7,14 +7,13 @@ import { MongoClient } from "mongodb";
 import dotenv from "dotenv";
 
 import {
-  trendContinuation,
   calculateEMA,
   getTrend,
   anyOfLastFourBeyondPrice,
   countTrendChanges,
-  engulfingCandleEntry,
-  candleRangeTheoryEntry,
-  haramiEntry,
+  calculateHeikinAshi,
+  strongHaEntry,
+  closedNearPrice,
 } from "./util.js";
 
 dotenv.config();
@@ -65,10 +64,10 @@ const PAIRS = [
     id: "30m_1m",
     htf: 1800,
     ltf: 60,
-    emaFast: 9,
-    emaSlow: 14,
-    portion: 4,
-    rr: 3,
+    emaFast: 21,
+    emaSlow: 50,
+    portion: 2,
+    rr: 2,
   },
 ];
 
@@ -1117,29 +1116,15 @@ async function connectWebSocket() {
           if (ranging) continue;
 
           // LTF: normal candles — continuation + (engulfing OR CRT OR harami)
-          const contOk = !!trendContinuation(
+          const ha = calculateHeikinAshi(sL.open, sL.high, sL.low, sL.close);
+          const strongEntryOk = !!strongHaEntry(
             htfTrend,
-            sL.open,
-            sL.close,
-            sL.high,
-            sL.low,
+            ha.open,
+            ha.close,
+            ha.high,
+            ha.low,
           );
-          const engulfOk = !!engulfingCandleEntry(htfTrend, sL.open, sL.close);
-          const crtOk = !!candleRangeTheoryEntry(
-            htfTrend,
-            sL.high,
-            sL.low,
-            sL.close,
-            sL.open,
-          );
-          const haramiOk = !!haramiEntry(
-            htfTrend,
-            sL.open,
-            sL.close,
-            sL.high,
-            sL.low,
-          );
-          if (!contOk || (!engulfOk && !crtOk && !haramiOk)) continue;
+          if (!strongEntryOk) continue;
 
           // Any of last four LTF bars on trend side of current HTF EMA-slow
           const htfEmaLevel = emaSlowH[formingH];
@@ -1151,6 +1136,15 @@ async function connectWebSocket() {
             htfEmaLevel,
           );
           if (!sideOk) continue;
+
+          // previous candle closed near HTF EMA-slow
+          const nearEmaOk = closedNearPrice(
+            sL.high,
+            sL.low,
+            sL.close,
+            htfEmaLevel,
+          );
+          if (!nearEmaOk) continue;
 
           // Hard cap: one trade (or in-flight proposal) per symbol
           if (

@@ -428,6 +428,49 @@ export function haramiEntry(trend, open, close, high, low) {
   return null;
 }
 
+export function strongHaEntry(trend, open, close, high, low) {
+  const len = close.length;
+  const prevIndex = len - 2;
+  const thirdIndex = len - 3;
+  if (trend === "up") {
+    if (bullish(open, close, thirdIndex) && bullish(open, close, prevIndex)) {
+      if (
+        open[thirdIndex] > low[thirdIndex] &&
+        open[prevIndex] === low[prevIndex]
+      ) {
+        return true;
+      }
+    }
+    if (bearish(open, close, thirdIndex) && bullish(open, close, prevIndex)) {
+      if (
+        close[thirdIndex] > low[thirdIndex] &&
+        open[prevIndex] === low[prevIndex]
+      ) {
+        return true;
+      }
+    }
+  }
+  if (trend === "down" && bearish(open, close, prevIndex)) {
+    if (bearish(open, close, thirdIndex) && bearish(open, close, prevIndex)) {
+      if (
+        open[thirdIndex] < high[thirdIndex] &&
+        open[prevIndex] === high[prevIndex]
+      ) {
+        return true;
+      }
+    }
+    if (bullish(open, close, thirdIndex) && bearish(open, close, prevIndex)) {
+      if (
+        close[thirdIndex] < high[thirdIndex] &&
+        open[prevIndex] === high[prevIndex]
+      ) {
+        return true;
+      }
+    }
+  }
+  return null;
+}
+
 export function withinHtfCandleRange(high, low, close) {
   const htfLength = high.length;
   const ltfLength = close.length;
@@ -533,6 +576,19 @@ export function anyOfLastFourBeyondPrice(trend, high, low, close, price) {
     if (trend === "up" && low[i] <= price) return true;
     if (trend === "down" && high[i] >= price) return true;
   }
+  return false;
+}
+
+/**
+ * previous candle closes not more than 2 ATR from the HTF EMA-slow
+ */
+
+export function closedNearPrice(high, low, close, price) {
+  const atr = calculateATR(high, low, close, 14);
+  const len = high.length;
+  const prevIndex = len - 2;
+  const isNearPrice = Math.abs(close[prevIndex] - price) <= 2 * atr[prevIndex];
+  if (isNearPrice) return true;
   return false;
 }
 
