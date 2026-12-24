@@ -1328,21 +1328,21 @@ async function connectWebSocket() {
             return;
           }
 
-          if (pip >= risk && position.stoploss === 0) {
+          if (pip >= risk * 2 && position.stoploss === 0) {
             position.stoploss = Math.abs(commission);
 
             await update(position.stoploss, id, symbol);
           }
 
-          if (pip >= risk * 2 && position.stoploss === Math.abs(commission)) {
-            position.stoploss = Math.abs(lossAmount);
+          // if (pip >= risk * 2 && position.stoploss === Math.abs(commission)) {
+          //   position.stoploss = Math.abs(lossAmount);
 
-            await update(position.stoploss, id, symbol);
-          }
-
-          // if (position.stoploss !== 0 && profit <= position.stoploss) {
-          //   closePosition(symbol, id, "Stop Loss Hit");
+          //   await update(position.stoploss, id, symbol);
           // }
+
+          if (position.stoploss !== 0 && profit <= position.stoploss) {
+            closePosition(symbol, id, "Stop Loss Hit");
+          }
         }
 
         const runningTrade = {
