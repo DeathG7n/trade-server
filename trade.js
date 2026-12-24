@@ -60,7 +60,7 @@ let lastBalance = null;
 //   - any of last 4 ×1m bars on trend side of current HTF EMA 50
 //   - previous 1m bar closed near HTF EMA 50 (closedNearPrice)
 // Maximum ONE open trade (or in-flight proposal) per symbol
-// portion = 2, RR = 1:2
+// portion = 4, RR = 1:5
 
 const PAIRS = [
   {
@@ -69,8 +69,8 @@ const PAIRS = [
     ltf: 60,
     emaFast: 21,
     emaSlow: 50,
-    portion: 2,
-    rr: 2,
+    portion: 4,
+    rr: 5,
   },
 ];
 
@@ -154,19 +154,19 @@ const symbols = [
   // "stpRNG3",
   // "stpRNG4",
   // "stpRNG5",
-  "1HZ10V",
-  "R_10",
-  "1HZ15V",
-  "1HZ25V",
-  "R_25",
-  "1HZ30V",
-  "1HZ50V",
-  "R_50",
+  // "1HZ10V",
+  // "R_10",
+  // "1HZ15V",
+  // "1HZ25V",
+  // "R_25",
+  // "1HZ30V",
+  // "1HZ50V",
+  // "R_50",
   "1HZ75V",
-  "R_75",
-  "1HZ90V",
-  "1HZ100V",
-  "R_100",
+  // "R_75",
+  // "1HZ90V",
+  // "1HZ100V",
+  // "R_100",
   // "JD10",
   // "JD25",
   // "JD50",
@@ -1340,9 +1340,9 @@ async function connectWebSocket() {
             await update(position.stoploss, id, symbol);
           }
 
-          if (position.stoploss !== 0 && profit <= position.stoploss) {
-            closePosition(symbol, id, "Stop Loss Hit");
-          }
+          // if (position.stoploss !== 0 && profit <= position.stoploss) {
+          //   closePosition(symbol, id, "Stop Loss Hit");
+          // }
         }
 
         const runningTrade = {
