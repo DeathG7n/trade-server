@@ -72,8 +72,8 @@ const PAIRS = [
     ltf: 60,
     emaFast: 21,
     emaSlow: 50,
-    portion: 4,
-    rr: 5,
+    portion: 2,
+    rr: 2.5,
   },
 ];
 
@@ -1111,7 +1111,8 @@ async function connectWebSocket() {
 
           // 1m ATR for distance units (whole-number floor of 2×ATR)
           const atr1m = calculateATR(sL.high, sL.low, sL.close, 14);
-          const atr1mVal = atr1m[sL.close.length - 2] ?? atr1m[sL.close.length - 1];
+          const atr1mVal =
+            atr1m[sL.close.length - 2] ?? atr1m[sL.close.length - 1];
 
           // Deep pullback: current OR previous HTF bar extreme >= trunc(2×1m ATR) from EMA50
           const formingPullback = deepPullbackToEma(
@@ -1340,14 +1341,14 @@ async function connectWebSocket() {
             return;
           }
 
-          if (pip >= risk * 2 && position.stoploss === 0) {
+          if (pip >= risk && position.stoploss === 0) {
             position.stoploss = Math.abs(commission);
 
             await update(position.stoploss, id, symbol);
           }
 
-          if (pip >= risk * 4 && position.stoploss === Math.abs(commission)) {
-            position.stoploss = Math.abs(lossAmount);
+          if (pip >= risk * 2 && position.stoploss === Math.abs(commission)) {
+            position.stoploss = Math.abs(lossAmount / 2);
 
             await update(position.stoploss, id, symbol);
           }
