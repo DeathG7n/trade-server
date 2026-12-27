@@ -61,7 +61,7 @@ let lastBalance = null;
 // LTF (1m): entries only on a NEW 1m candle
 //   - strong Heikin Ashi entry in HTF direction (strongHaEntry)
 //   - any of last 4 ×1m bars on trend side of current HTF EMA 50
-//   - previous 1m bar closed near HTF EMA 50 (within 4×1m ATR)
+//   - previous 1m bar closed near HTF EMA 50 (within 2×1m ATR)
 // Maximum ONE open trade (or in-flight proposal) per symbol
 // portion = 4, RR = 1:5
 
@@ -1152,7 +1152,7 @@ async function connectWebSocket() {
           );
           if (!sideOk) continue;
 
-          // previous 1m candle closed near HTF EMA-slow (within 4×ATR)
+          // previous 1m candle closed near HTF EMA-slow (within 2×ATR)
           const nearEmaOk = closedNearPrice(
             sL.high,
             sL.low,

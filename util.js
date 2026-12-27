@@ -580,7 +580,7 @@ export function anyOfLastFourBeyondPrice(trend, high, low, close, price) {
 }
 
 /**
- * Previous candle closes not more than 4 × ATR(14) from `price` (typically HTF EMA-slow).
+ * Previous candle closes not more than 2 × ATR(14) from `price` (typically HTF EMA-slow).
  */
 export function closedNearPrice(high, low, close, price) {
   const atr = calculateATR(high, low, close, 14);
@@ -588,7 +588,7 @@ export function closedNearPrice(high, low, close, price) {
   const prevIndex = len - 2;
   if (prevIndex < 0 || atr[prevIndex] == null) return false;
   const isNearPrice =
-    Math.abs(close[prevIndex] - price) <= 4 * atr[prevIndex];
+    Math.abs(close[prevIndex] - price) <= 2 * atr[prevIndex];
   return isNearPrice;
 }
 
