@@ -580,16 +580,46 @@ export function anyOfLastFourBeyondPrice(trend, high, low, close, price) {
 }
 
 /**
- * previous candle closes not more than 2 ATR from the HTF EMA-slow
+ * Previous candle closes not more than 4 × ATR(14) from `price` (typically HTF EMA-slow).
  */
-
 export function closedNearPrice(high, low, close, price) {
   const atr = calculateATR(high, low, close, 14);
   const len = high.length;
   const prevIndex = len - 2;
-  const isNearPrice = Math.abs(close[prevIndex] - price) <= 2 * atr[prevIndex];
-  if (isNearPrice) return true;
-  return false;
+  if (prevIndex < 0 || atr[prevIndex] == null) return false;
+  const isNearPrice =
+    Math.abs(close[prevIndex] - price) <= 4 * atr[prevIndex];
+  return isNearPrice;
+}
+
+/**
+ * HTF pullback depth: current or previous bar extreme is at least
+ * trunc(2 × ltfAtr) away from EMA-slow (not a shallow touch).
+ * up   → ema - low  >= minDist
+ * down → high - ema >= minDist
+ */
+export function deepPullbackToEma(
+  trend,
+  high,
+  low,
+  emaSlowArr,
+  ltfAtrValue,
+  currentIndex,
+) {
+  if (currentIndex < 1) return false;
+  if (ltfAtrValue == null || Number.isNaN(ltfAtrValue)) return false;
+  const minDist = Math.trunc(2 * ltfAtrValue);
+  if (minDist <= 0) return false;
+
+  const check = (i) => {
+    const ema = emaSlowArr[i];
+    if (ema == null || Number.isNaN(ema)) return false;
+    if (trend === "up") return ema - low[i] >= minDist;
+    if (trend === "down") return high[i] - ema >= minDist;
+    return false;
+  };
+
+  return check(currentIndex) || check(currentIndex - 1);
 }
 
 /**

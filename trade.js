@@ -14,6 +14,8 @@ import {
   calculateHeikinAshi,
   strongHaEntry,
   closedNearPrice,
+  calculateATR,
+  deepPullbackToEma,
 } from "./util.js";
 
 dotenv.config();
@@ -52,13 +54,14 @@ let lastBalance = null;
 
 // Strategy: single pair 30m → 1m
 // HTF (normal candles): EMA 21 / EMA 50 trend
-//   - forming 30m bar must pull back to EMA 50 (up: low<=EMA50, down: high>=EMA50)
+//   - pullback: current OR previous 30m bar extreme at least trunc(2×1m ATR)
+//     away from EMA 50 (up: ema-low, down: high-ema) — not a shallow touch
 //   - skip NEW entries if >1 EMA trend flip in last 15 closed 30m bars (ranging filter)
 //   - opposite EMA21/50 trend closes open multipliers on that symbol
 // LTF (1m): entries only on a NEW 1m candle
 //   - strong Heikin Ashi entry in HTF direction (strongHaEntry)
 //   - any of last 4 ×1m bars on trend side of current HTF EMA 50
-//   - previous 1m bar closed near HTF EMA 50 (closedNearPrice)
+//   - previous 1m bar closed near HTF EMA 50 (within 4×1m ATR)
 // Maximum ONE open trade (or in-flight proposal) per symbol
 // portion = 4, RR = 1:5
 
@@ -1106,10 +1109,19 @@ async function connectWebSocket() {
           const emaSlowH = calculateEMA(sH.close, pair.emaSlow);
           const formingH = sH.close.length - 1;
 
-          // Forming HTF candle on other side of EMA-slow (pullback)
-          const formingPullback =
-            (trendUp && sH.low[formingH] <= emaSlowH[formingH]) ||
-            (trendDown && sH.high[formingH] >= emaSlowH[formingH]);
+          // 1m ATR for distance units (whole-number floor of 2×ATR)
+          const atr1m = calculateATR(sL.high, sL.low, sL.close, 14);
+          const atr1mVal = atr1m[sL.close.length - 2] ?? atr1m[sL.close.length - 1];
+
+          // Deep pullback: current OR previous HTF bar extreme >= trunc(2×1m ATR) from EMA50
+          const formingPullback = deepPullbackToEma(
+            htfTrend,
+            sH.high,
+            sH.low,
+            emaSlowH,
+            atr1mVal,
+            formingH,
+          );
           if (!formingPullback) continue;
 
           // Entries only on a NEW LTF candle (avoid mid-bar spam)
@@ -1140,7 +1152,7 @@ async function connectWebSocket() {
           );
           if (!sideOk) continue;
 
-          // previous candle closed near HTF EMA-slow
+          // previous 1m candle closed near HTF EMA-slow (within 4×ATR)
           const nearEmaOk = closedNearPrice(
             sL.high,
             sL.low,
@@ -1334,11 +1346,11 @@ async function connectWebSocket() {
             await update(position.stoploss, id, symbol);
           }
 
-          // if (pip >= risk * 2 && position.stoploss === Math.abs(commission)) {
-          //   position.stoploss = Math.abs(lossAmount);
+          if (pip >= risk * 4 && position.stoploss === Math.abs(commission)) {
+            position.stoploss = Math.abs(lossAmount);
 
-          //   await update(position.stoploss, id, symbol);
-          // }
+            await update(position.stoploss, id, symbol);
+          }
 
           if (position.stoploss !== 0 && profit <= position.stoploss) {
             closePosition(symbol, id, "Stop Loss Hit");
