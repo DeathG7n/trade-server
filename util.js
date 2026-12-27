@@ -594,7 +594,7 @@ export function closedNearPrice(high, low, close, price) {
 
 /**
  * HTF pullback depth: current or previous bar extreme is at least
- * trunc(2 × ltfAtr) away from EMA-slow (not a shallow touch).
+ * trunc(3 × ltfAtr) away from EMA-slow (not a shallow touch).
  * up   → ema - low  >= minDist
  * down → high - ema >= minDist
  */
@@ -608,7 +608,7 @@ export function deepPullbackToEma(
 ) {
   if (currentIndex < 1) return false;
   if (ltfAtrValue == null || Number.isNaN(ltfAtrValue)) return false;
-  const minDist = Math.trunc(2 * ltfAtrValue);
+  const minDist = Math.trunc(3 * ltfAtrValue);
   if (minDist <= 0) return false;
 
   const check = (i) => {
