@@ -608,7 +608,7 @@ export function deepPullbackToEma(
 ) {
   if (currentIndex < 1) return false;
   if (ltfAtrValue == null || Number.isNaN(ltfAtrValue)) return false;
-  const minDist = Math.trunc(3 * ltfAtrValue);
+  const minDist = ltfAtrValue;
   if (minDist <= 0) return false;
 
   const check = (i) => {

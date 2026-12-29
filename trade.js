@@ -12,10 +12,9 @@ import {
   anyOfLastFourBeyondPrice,
   countTrendChanges,
   calculateHeikinAshi,
-  strongHaEntry,
-  closedNearPrice,
   calculateATR,
   deepPullbackToEma,
+  trendContinuation,
 } from "./util.js";
 
 dotenv.config();
@@ -68,10 +67,10 @@ let lastBalance = null;
 const PAIRS = [
   {
     id: "30m_1m",
-    htf: 1800,
+    htf: 900,
     ltf: 60,
-    emaFast: 21,
-    emaSlow: 50,
+    emaFast: 9,
+    emaSlow: 14,
     portion: 2,
     rr: 2.5,
   },
@@ -1133,14 +1132,8 @@ async function connectWebSocket() {
 
           // LTF: strong Heikin Ashi entry in HTF direction
           const ha = calculateHeikinAshi(sL.open, sL.high, sL.low, sL.close);
-          const strongEntryOk = !!strongHaEntry(
-            htfTrend,
-            ha.open,
-            ha.close,
-            ha.high,
-            ha.low,
-          );
-          if (!strongEntryOk) continue;
+          const contOk = !!trendContinuation(htfTrend, ha.open, ha.close, ha.high, ha.low)
+          if (!contOk) continue;
 
           // Any of last four LTF bars on trend side of current HTF EMA-slow
           const htfEmaLevel = emaSlowH[formingH];
@@ -1152,15 +1145,6 @@ async function connectWebSocket() {
             htfEmaLevel,
           );
           if (!sideOk) continue;
-
-          // previous 1m candle closed near HTF EMA-slow (within 2×ATR)
-          const nearEmaOk = closedNearPrice(
-            sL.high,
-            sL.low,
-            sL.close,
-            htfEmaLevel,
-          );
-          if (!nearEmaOk) continue;
 
           // Hard cap: one trade (or in-flight proposal) per symbol
           if (
