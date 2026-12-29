@@ -594,7 +594,7 @@ export function closedNearPrice(high, low, close, price) {
 
 /**
  * HTF pullback depth: current or previous bar extreme is at least
- * trunc(3 × ltfAtr) away from EMA-slow (not a shallow touch).
+ * ltfAtr away from EMA-slow (not a shallow touch).
  * up   → ema - low  >= minDist
  * down → high - ema >= minDist
  */

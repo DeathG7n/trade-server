@@ -51,22 +51,21 @@ let authorized = false;
 let portfolioSynced = false;
 let lastBalance = null;
 
-// Strategy: single pair 30m → 1m
-// HTF (normal candles): EMA 21 / EMA 50 trend
-//   - pullback: current OR previous 30m bar extreme at least trunc(2×1m ATR)
-//     away from EMA 50 (up: ema-low, down: high-ema) — not a shallow touch
-//   - skip NEW entries if >1 EMA trend flip in last 15 closed 30m bars (ranging filter)
-//   - opposite EMA21/50 trend closes open multipliers on that symbol
+// Strategy: single pair 15m → 1m
+// HTF (normal candles): EMA 9 / EMA 14 trend
+//   - deep pullback: current OR previous HTF bar extreme at least 1×1m ATR
+//     away from EMA 14 (up: ema-low, down: high-ema)
+//   - skip NEW entries if >1 EMA trend flip in last 15 closed HTF bars (ranging filter)
+//   - opposite EMA9/14 trend closes open multipliers on that symbol
 // LTF (1m): entries only on a NEW 1m candle
-//   - strong Heikin Ashi entry in HTF direction (strongHaEntry)
-//   - any of last 4 ×1m bars on trend side of current HTF EMA 50
-//   - previous 1m bar closed near HTF EMA 50 (within 2×1m ATR)
+//   - Heikin Ashi series + trendContinuation in HTF direction
+//   - any of last 4 ×1m bars on trend side of current HTF EMA 14
 // Maximum ONE open trade (or in-flight proposal) per symbol
-// portion = 4, RR = 1:5
+// portion = 2, RR = 1:2.5
 
 const PAIRS = [
   {
-    id: "30m_1m",
+    id: "15m_1m",
     htf: 900,
     ltf: 60,
     emaFast: 9,
@@ -1033,7 +1032,7 @@ async function connectWebSocket() {
           series.low[last] = Number(data.ohlc.low);
         }
 
-        // ---- 30m → 1m strategy evaluation ----
+        // ---- 15m → 1m strategy evaluation ----
         clearStalePendingTrades();
 
         for (const pair of PAIRS) {
@@ -1108,12 +1107,12 @@ async function connectWebSocket() {
           const emaSlowH = calculateEMA(sH.close, pair.emaSlow);
           const formingH = sH.close.length - 1;
 
-          // 1m ATR for distance units (whole-number floor of 2×ATR)
+          // 1m ATR for pullback depth (min distance = 1× ATR, as passed into deepPullbackToEma)
           const atr1m = calculateATR(sL.high, sL.low, sL.close, 14);
           const atr1mVal =
             atr1m[sL.close.length - 2] ?? atr1m[sL.close.length - 1];
 
-          // Deep pullback: current OR previous HTF bar extreme >= trunc(2×1m ATR) from EMA50
+          // Deep pullback: current OR previous HTF bar extreme >= 1×1m ATR from EMA14
           const formingPullback = deepPullbackToEma(
             htfTrend,
             sH.high,
@@ -1130,9 +1129,15 @@ async function connectWebSocket() {
           // No new trades in choppy HTF (more than one trend change in lookback)
           if (ranging) continue;
 
-          // LTF: strong Heikin Ashi entry in HTF direction
+          // LTF: Heikin Ashi + trendContinuation in HTF direction
           const ha = calculateHeikinAshi(sL.open, sL.high, sL.low, sL.close);
-          const contOk = !!trendContinuation(htfTrend, ha.open, ha.close, ha.high, ha.low)
+          const contOk = !!trendContinuation(
+            htfTrend,
+            ha.open,
+            ha.close,
+            ha.high,
+            ha.low,
+          );
           if (!contOk) continue;
 
           // Any of last four LTF bars on trend side of current HTF EMA-slow
@@ -1160,7 +1165,7 @@ async function connectWebSocket() {
 
           if (md.canAlert && alertSymbols.includes(symbol)) {
             sendMessage(
-              `${trendUp ? "Bullish" : "Bearish"} ${pair.id} EMA${pair.emaFast}/${pair.emaSlow} + strongHA + near EMA${pair.emaSlow} on ${symbol}`,
+              `${trendUp ? "Bullish" : "Bearish"} ${pair.id} EMA${pair.emaFast}/${pair.emaSlow} + HA trendContinuation @ EMA${pair.emaSlow} on ${symbol}`,
             );
             md.canAlert = false;
           }
