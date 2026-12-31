@@ -587,8 +587,7 @@ export function closedNearPrice(high, low, close, price) {
   const len = high.length;
   const prevIndex = len - 2;
   if (prevIndex < 0 || atr[prevIndex] == null) return false;
-  const isNearPrice =
-    Math.abs(close[prevIndex] - price) <= 3 * atr[prevIndex];
+  const isNearPrice = Math.abs(close[prevIndex] - price) <= 3 * atr[prevIndex];
   return isNearPrice;
 }
 
@@ -602,7 +601,7 @@ export function deepPullbackToEma(
   trend,
   high,
   low,
-  emaSlowArr,
+  emaArr,
   ltfAtrValue,
   currentIndex,
 ) {
@@ -612,10 +611,10 @@ export function deepPullbackToEma(
   if (minDist <= 0) return false;
 
   const check = (i) => {
-    const ema = emaSlowArr[i];
+    const ema = emaArr[i];
     if (ema == null || Number.isNaN(ema)) return false;
-    if (trend === "up") return ema - low[i] >= minDist;
-    if (trend === "down") return high[i] - ema >= minDist;
+    if (trend === "up") return ema >= low[i];
+    if (trend === "down") return high[i] <= ema;
     return false;
   };
 

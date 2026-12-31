@@ -12,8 +12,6 @@ import {
   anyOfLastFourBeyondPrice,
   countTrendChanges,
   calculateHeikinAshi,
-  calculateATR,
-  deepPullbackToEma,
   trendContinuation,
 } from "./util.js";
 
@@ -51,27 +49,27 @@ let authorized = false;
 let portfolioSynced = false;
 let lastBalance = null;
 
-// Strategy: single pair 15m → 1m
+// Strategy: single pair 4h → 15m
 // HTF (normal candles): EMA 9 / EMA 14 trend
-//   - deep pullback: current OR previous HTF bar extreme at least 1×1m ATR
-//     away from EMA 14 (up: ema-low, down: high-ema)
+//   - pullback: simple touch of fast EMA 9 on forming HTF bar
+//     (up: low <= EMA9, down: high >= EMA9)
 //   - skip NEW entries if >1 EMA trend flip in last 15 closed HTF bars (ranging filter)
 //   - opposite EMA9/14 trend closes open multipliers on that symbol
-// LTF (1m): entries only on a NEW 1m candle
+// LTF (15m): entries only on a NEW 15m candle
 //   - Heikin Ashi series + trendContinuation in HTF direction
-//   - any of last 4 ×1m bars on trend side of current HTF EMA 14
+//   - any of last 4 ×15m bars on trend side of current HTF EMA 14
 // Maximum ONE open trade (or in-flight proposal) per symbol
 // portion = 2, RR = 1:2.5
 
 const PAIRS = [
   {
-    id: "15m_1m",
-    htf: 900,
-    ltf: 60,
+    id: "4h_15m",
+    htf: 14400,
+    ltf: 900,
     emaFast: 9,
     emaSlow: 14,
     portion: 2,
-    rr: 2.5,
+    rr: 5,
   },
 ];
 
@@ -150,29 +148,29 @@ function subscribeCandles(symbol, granularity) {
 }
 
 const symbols = [
-  // "stpRNG",
-  // "stpRNG2",
-  // "stpRNG3",
-  // "stpRNG4",
-  // "stpRNG5",
-  // "1HZ10V",
-  // "R_10",
-  // "1HZ15V",
-  // "1HZ25V",
-  // "R_25",
-  // "1HZ30V",
-  // "1HZ50V",
-  // "R_50",
+  "stpRNG",
+  "stpRNG2",
+  "stpRNG3",
+  "stpRNG4",
+  "stpRNG5",
+  "1HZ10V",
+  "R_10",
+  "1HZ15V",
+  "1HZ25V",
+  "R_25",
+  "1HZ30V",
+  "1HZ50V",
+  "R_50",
   "1HZ75V",
-  // "R_75",
-  // "1HZ90V",
-  // "1HZ100V",
-  // "R_100",
-  // "JD10",
-  // "JD25",
-  // "JD50",
-  // "JD75",
-  // "JD100",
+  "R_75",
+  "1HZ90V",
+  "1HZ100V",
+  "R_100",
+  "JD10",
+  "JD25",
+  "JD50",
+  "JD75",
+  "JD100",
 ];
 
 const tradeSymbols = [
@@ -1032,7 +1030,7 @@ async function connectWebSocket() {
           series.low[last] = Number(data.ohlc.low);
         }
 
-        // ---- 15m → 1m strategy evaluation ----
+        // ---- 4h → 15m strategy evaluation ----
         clearStalePendingTrades();
 
         for (const pair of PAIRS) {
@@ -1104,23 +1102,13 @@ async function connectWebSocket() {
             }
           }
 
-          const emaSlowH = calculateEMA(sH.close, pair.emaSlow);
+          const emaFastH = calculateEMA(sH.close, pair.emaFast);
           const formingH = sH.close.length - 1;
 
-          // 1m ATR for pullback depth (min distance = 1× ATR, as passed into deepPullbackToEma)
-          const atr1m = calculateATR(sL.high, sL.low, sL.close, 14);
-          const atr1mVal =
-            atr1m[sL.close.length - 2] ?? atr1m[sL.close.length - 1];
-
-          // Deep pullback: current OR previous HTF bar extreme >= 1×1m ATR from EMA14
-          const formingPullback = deepPullbackToEma(
-            htfTrend,
-            sH.high,
-            sH.low,
-            emaSlowH,
-            atr1mVal,
-            formingH,
-          );
+          // Simple touch pullback to fast EMA (EMA9)
+          const formingPullback =
+            (trendUp && sH.low[formingH] <= emaFastH[formingH]) ||
+            (trendDown && sH.high[formingH] >= emaFastH[formingH]);
           if (!formingPullback) continue;
 
           // Entries only on a NEW LTF candle (avoid mid-bar spam)
@@ -1141,7 +1129,7 @@ async function connectWebSocket() {
           if (!contOk) continue;
 
           // Any of last four LTF bars on trend side of current HTF EMA-slow
-          const htfEmaLevel = emaSlowH[formingH];
+          const htfEmaLevel = emaFastH[formingH];
           const sideOk = anyOfLastFourBeyondPrice(
             htfTrend,
             sL.high,
@@ -1165,7 +1153,7 @@ async function connectWebSocket() {
 
           if (md.canAlert && alertSymbols.includes(symbol)) {
             sendMessage(
-              `${trendUp ? "Bullish" : "Bearish"} ${pair.id} EMA${pair.emaFast}/${pair.emaSlow} + HA trendContinuation @ EMA${pair.emaSlow} on ${symbol}`,
+              `${trendUp ? "Bullish" : "Bearish"} ${pair.id} EMA${pair.emaFast}/${pair.emaSlow} + HA trendContinuation (touch EMA${pair.emaFast}) on ${symbol}`,
             );
             md.canAlert = false;
           }
