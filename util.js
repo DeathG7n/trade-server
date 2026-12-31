@@ -582,6 +582,7 @@ export function anyOfLastFourBeyondPrice(trend, high, low, close, price) {
 /**
  * Previous candle closes not more than 3 × ATR(14) from `price` (typically HTF EMA-slow).
  */
+/** Not used by current 4h→15m strategy; kept for reuse. */
 export function closedNearPrice(high, low, close, price) {
   const atr = calculateATR(high, low, close, 14);
   const len = high.length;
@@ -597,6 +598,7 @@ export function closedNearPrice(high, low, close, price) {
  * up   → ema - low  >= minDist
  * down → high - ema >= minDist
  */
+/** ATR deep-pullback helper; unused by current 4h→15m strategy. */
 export function deepPullbackToEma(
   trend,
   high,

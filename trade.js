@@ -57,9 +57,9 @@ let lastBalance = null;
 //   - opposite EMA9/14 trend closes open multipliers on that symbol
 // LTF (15m): entries only on a NEW 15m candle
 //   - Heikin Ashi series + trendContinuation in HTF direction
-//   - any of last 4 ×15m bars on trend side of current HTF EMA 14
+//   - any of last 4 ×15m bars on trend side of current HTF EMA 9 (fast)
 // Maximum ONE open trade (or in-flight proposal) per symbol
-// portion = 2, RR = 1:2.5
+// portion = 2, RR = 1:5
 
 const PAIRS = [
   {
@@ -1128,7 +1128,7 @@ async function connectWebSocket() {
           );
           if (!contOk) continue;
 
-          // Any of last four LTF bars on trend side of current HTF EMA-slow
+          // Any of last four LTF bars on trend side of current HTF EMA-fast (EMA9)
           const htfEmaLevel = emaFastH[formingH];
           const sideOk = anyOfLastFourBeyondPrice(
             htfTrend,
