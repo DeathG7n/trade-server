@@ -1330,6 +1330,15 @@ async function connectWebSocket() {
             await update(position.stoploss, id, symbol);
           }
 
+          if (
+            pip >= risk * 4 &&
+            position.stoploss === Math.abs(lossAmount / 2)
+          ) {
+            position.stoploss = Math.abs(lossAmount);
+
+            await update(position.stoploss, id, symbol);
+          }
+
           if (position.stoploss !== 0 && profit <= position.stoploss) {
             closePosition(symbol, id, "Stop Loss Hit");
           }
