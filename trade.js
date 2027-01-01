@@ -59,17 +59,17 @@ let lastBalance = null;
 //   - Heikin Ashi series + trendContinuation in HTF direction
 //   - any of last 4 ×15m bars on trend side of current HTF EMA 9 (fast)
 // Maximum ONE open trade (or in-flight proposal) per symbol
-// portion = 2, RR = 1:5
+// portion = 2, RR = 1:4
 
 const PAIRS = [
   {
-    id: "4h_15m",
-    htf: 14400,
-    ltf: 900,
+    id: "15m_1m",
+    htf: 900,
+    ltf: 60,
     emaFast: 9,
     emaSlow: 14,
-    portion: 2,
-    rr: 5,
+    portion: 10,
+    rr: 4,
   },
 ];
 
@@ -148,28 +148,28 @@ function subscribeCandles(symbol, granularity) {
 }
 
 const symbols = [
-  "stpRNG",
-  "stpRNG2",
-  "stpRNG3",
-  "stpRNG4",
-  "stpRNG5",
-  "1HZ10V",
-  "R_10",
-  "1HZ15V",
-  "1HZ25V",
-  "R_25",
-  "1HZ30V",
-  "1HZ50V",
-  "R_50",
-  "1HZ75V",
-  "R_75",
-  "1HZ90V",
-  "1HZ100V",
-  "R_100",
-  "JD10",
-  "JD25",
-  "JD50",
-  "JD75",
+  // "stpRNG",
+  // "stpRNG2",
+  // "stpRNG3",
+  // "stpRNG4",
+  // "stpRNG5",
+  // "1HZ10V",
+  // "R_10",
+  // "1HZ15V",
+  // "1HZ25V",
+  // "R_25",
+  // "1HZ30V",
+  // "1HZ50V",
+  // "R_50",
+  // "1HZ75V",
+  // "R_75",
+  // "1HZ90V",
+  // "1HZ100V",
+  // "R_100",
+  // "JD10",
+  // "JD25",
+  // "JD50",
+  // "JD75",
   "JD100",
 ];
 
@@ -219,6 +219,7 @@ const alertSymbols = [
   // "JD25",
   // "JD50",
   // "JD75",
+  "JD100",
 ];
 
 const marketData = {};
@@ -792,10 +793,10 @@ async function connectWebSocket() {
 
         balance = Math.trunc(balance);
 
-        if (balance < 7) {
+        if (balance < 3) {
           amount = 1;
         } else {
-          const forefeit = 2 ** Math.floor(Math.log2(balance / 7) + 1);
+          const forefeit = 2 ** Math.floor(Math.log2(balance / 3) + 1);
 
           amount = Math.min(1000, forefeit);
         }
@@ -1318,23 +1319,8 @@ async function connectWebSocket() {
             return;
           }
 
-          if (pip >= risk && position.stoploss === 0) {
+          if (pip >= risk * 2 && position.stoploss === 0) {
             position.stoploss = Math.abs(commission);
-
-            await update(position.stoploss, id, symbol);
-          }
-
-          if (pip >= risk * 2 && position.stoploss === Math.abs(commission)) {
-            position.stoploss = Math.abs(lossAmount / 2);
-
-            await update(position.stoploss, id, symbol);
-          }
-
-          if (
-            pip >= risk * 4 &&
-            position.stoploss === Math.abs(lossAmount / 2)
-          ) {
-            position.stoploss = Math.abs(lossAmount);
 
             await update(position.stoploss, id, symbol);
           }
